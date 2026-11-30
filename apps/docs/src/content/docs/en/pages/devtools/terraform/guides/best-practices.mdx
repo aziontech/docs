@@ -15,7 +15,7 @@ A Terraform configuration describes infrastructure that several people and pipel
 
 These practices apply to configurations that use the [Azion Terraform Provider](/en/documentation/devtools/terraform/) v2, which works with Azion API v4 only. The samples are written for provider 2.10.0.
 
-In order, the practices cover the file layout, resource names, the remote backend and its lock, the sensitive token variable, the `.gitignore` file, and the token in the environment. They then cover modules, the CI/CD pipeline, the provider version, outputs, references between resources, comments, and module README files.
+In order, the practices cover the file layout, resource names, the remote backend and one command at a time against its state, the sensitive token variable, the `.gitignore` file, and the token in the environment. They then cover modules, the CI/CD pipeline, the provider version, outputs, references between resources, comments, and module README files.
 
 ---
 
@@ -81,32 +81,41 @@ To check it, run `terraform state list` and confirm that every address names the
 
 ## Store the state in a remote backend
 
-Terraform records what it created in a state file. Kept on one machine as `terraform.tfstate`, the state is out of reach for every other person and pipeline that runs the configuration. Each of them then plans against a different picture of the account. A remote backend keeps one copy of the state that every run reads and writes. The cost is infrastructure outside the configuration: the bucket and the lock table that the block names must exist for Terraform to use them.
+Terraform records what it created in a state file. Kept on one machine as `terraform.tfstate`, the state is out of reach for every other person and pipeline that runs the configuration. Each of them then plans against a different picture of the account. A remote backend keeps one copy of the state that every run reads and writes. The cost is infrastructure outside the configuration: the bucket that the block names, and a credential that reads and writes it, must exist before Terraform can use them.
 
-The `backend.tf` file below stores the state in an `s3` backend, encrypted, with a lock table:
+The `backend.tf` file below stores the state in an [Object Storage](/en/documentation/platform/object-storage/) bucket through the `s3` backend:
 
 ```hcl
 # backend.tf
 terraform {
   backend "s3" {
-    bucket         = "my-terraform-state"
-    key            = "azion/terraform.tfstate"
-    region         = "us-east-1"
-    encrypt        = true
-    dynamodb_table = "terraform-locks"
+    bucket = "my-terraform-state"
+    key    = "azion/terraform.tfstate"
+    region = "us-east-005"
+
+    endpoints = {
+      s3 = "https://s3.us-east-005.azionstorage.net"
+    }
+
+    use_path_style              = true
+    skip_credentials_validation = true
+    skip_region_validation      = true
+    skip_requesting_account_id  = true
   }
 }
 ```
+
+The backend reads the key pair of the credential from the `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` environment variables, so the pair stays out of the configuration. For the bucket, the credential, and why each `skip_*` argument is required, refer to [Store Terraform state in a bucket](/en/documentation/guides/application-development/automation/store-terraform-state-in-a-bucket/).
 
 To check it, run `terraform state list` from a second machine or from the pipeline, and confirm that it lists the same resources.
 
 ---
 
-## Lock the state during every run
+## Run one command at a time against a state
 
-A lock lets one run at a time change the state, so two applies started together cannot overwrite each other's record. With the `s3` backend, the lock lives in a DynamoDB table. The line `dynamodb_table = "terraform-locks"` in the `backend` block turns it on, as the full block in [Store the state in a remote backend](#store-the-state-in-a-remote-backend) shows. The cost is one more resource outside the configuration, which must exist before the backend can use it.
+A lock would let one run at a time change the state, but Object Storage does not support the lock of the `s3` backend. With `use_lockfile = true`, Terraform fails with `Error acquiring the state lock`, because the endpoint answers the lock request with `501` and `NotImplemented`. Without a lock, two runs started together can overwrite each other's state, so run every command against a state from one place at a time, such as a single pipeline job.
 
-To check it, confirm that `dynamodb_table` is set in the `backend` block of every environment.
+To check it, confirm that the `backend` block sets no `use_lockfile`, and that one pipeline job at a time runs `terraform apply` for each state.
 
 ---
 
