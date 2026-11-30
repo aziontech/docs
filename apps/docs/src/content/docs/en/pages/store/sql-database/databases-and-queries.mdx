@@ -12,7 +12,7 @@ import FrameBox from '@aziontech/webkit/frame-box'
 import ItemList from '@aziontech/webkit/item-list'
 import DocItem from '@aziontech/webkit/doc-item'
 
-A database is the artifact [SQL Database](/en/documentation/platform/sql-database/) creates. It stores relational data and accepts SQL in SQLite's dialect. The Azion API v4 addresses it by an integer identifier and exposes five operations on it: four on the database object, and one that runs SQL statements against its contents. This page lists the fields of a database, the five operations, the result a statement returns, and the errors the API and the statements each return.
+A database is the entity you create in [SQL Database](/en/documentation/platform/sql-database/): a set of tables that stores relational data and accepts SQL in SQLite's dialect. The Azion API v4 addresses it by an integer identifier and exposes five operations on it. Four act on the database itself, and one runs SQL statements against its contents. This page lists its fields, the five operations, the result a statement returns, and the errors the API and the statements return.
 
 ---
 
@@ -26,7 +26,7 @@ A database name is chosen at creation and cannot be changed afterwards.
 | Characters | Letters, numbers, and the hyphen (`-`) |
 | Uniqueness | A name is unique within your account |
 
-A name outside those bounds returns `14000`, with `10048` alongside it when the name is shorter than 6 characters. A name the account already holds returns `14001`. Because the name is fixed for the life of the database, a name that records what the database holds stays readable, as in `orders-eu`.
+A name outside those rules returns `14000` `Invalid Database Name Format`, together with `10048` `Min Length` below 6 characters or `10046` `Max Length` above 50. A name the account already holds returns `14001`. Because the name is fixed for the life of the database, a name that records what the database holds stays readable, as in `orders-eu`.
 
 ---
 
@@ -37,12 +37,12 @@ A name outside those bounds returns `14000`, with `10048` alongside it when the 
 | `id` | integer | — | — | The database identifier. Read-only |
 | `name` | string, 6 to 50 characters | Yes | — | The database name. Read-only after creation |
 | `status` | `creating`, `created`, or `deleting` | — | `creating` | Provisioning state. Read-only |
-| `active` | boolean | — | `true` | Whether the database is active. Accepted at creation only |
+| `active` | boolean | — | `true` | Whether the database is active. Set to `true` whatever the create request sends |
 | `last_modified` | date-time | — | — | When the database last changed. Read-only |
 | `last_editor` | string | — | — | The account that last changed it. Read-only |
 | `product_version` | string | — | `1.0` | The schema version. Read-only |
 
-A create request accepts `name` and `active`, and nothing else. No field is editable afterwards: `PATCH` and `PUT` both return `10007` `Method Not Allowed`, so a database is never renamed and `active` is never changed.
+A create request needs `name`. It accepts `active`, but the database is created with `active` set to `true` whatever the request sends, and no operation changes it afterwards. A field the API does not define, such as `region`, is ignored, and the database is created. A database cannot be renamed or edited: `PATCH` and `PUT` answer `405` with `10007` `Method Not Allowed`.
 
 ---
 
@@ -58,7 +58,7 @@ Every operation is authenticated and sits under `https://api.azion.com/v4/worksp
 | Delete a database | `DELETE /databases/{database_id}` |
 | Execute a query | `POST /databases/{database_id}/query` |
 
-The four database operations act on the object in the table above. The query operation reaches past it, into the tables and rows the database holds.
+The four database operations act on the database and the fields in Database fields. The query operation reaches past them, into the tables and rows the database holds.
 
 ### Create a database
 
@@ -90,7 +90,7 @@ The response carries `202` and the database that is being provisioned:
 }
 ```
 
-The envelope's `state` and the database's `status` are two different fields. `state` describes the request, and `pending` means the platform accepted it. `status` describes the database, and `creating` means it does not accept queries yet.
+The envelope's `state` and the database's `status` are two different fields. `state` describes the request, and `pending` means the platform accepted it. `status` describes the database, and `creating` means it does not accept queries yet. A query sent while `status` is `creating` answers `422` with `14003` `Database Is Not Ready`, and `meta.status` carries the status.
 
 ### Retrieve a database
 
@@ -161,16 +161,17 @@ The response carries `200`, one database per entry under `results`, and the pagi
 | `next`, `previous` | The adjacent pages, or `null` at either end |
 | `results` | One database object per entry, carrying the fields listed in Database fields |
 
-Four query parameters narrow and order the list:
+Five query parameters narrow and order the list:
 
 | Query parameter | Effect |
 | --- | --- |
 | `page` | Return one page of the list |
 | `page_size` | Databases per page. Defaults to 10 and accepts up to 100 |
 | `search` | Match part of a database name |
+| `name` | Match a database name exactly |
 | `ordering` | Order the results by a field name. Prefix the name with `-` for descending order |
 
-A `page_size` above 100 returns `10097`. Read a longer list one page at a time, with `page`.
+A `page_size` of 0 or above 100 returns `10097` `Invalid Page Size`. Read a longer list one page at a time, with `page`.
 
 ### Delete a database
 
@@ -181,7 +182,7 @@ curl --request DELETE \
   --header 'Authorization: Token [TOKEN VALUE]'
 ```
 
-The response carries `202` and `{"state": "pending"}`, and the database answers `10004` within seconds. A delete is accepted while the status is still `creating`. Deletion is permanent, and the rows the database held cannot be recovered.
+The response carries `202` and `{"state": "pending"}`, and the database answers `10004` within seconds. A delete is accepted while the status is still `creating`. Deletion is permanent, and the rows the database held cannot be recovered. The name of a deleted database can be used again as soon as the database answers `10004`.
 
 ### Execute a query
 
@@ -219,7 +220,7 @@ The response carries `200` and one entry per statement:
 
 ## Query
 
-The query body carries one key, `statements`, holding an array of SQL strings. Each statement returns one entry in `data`, in the order the array lists them. The two statements below create a table and read it back:
+The query body carries one key, `statements`, holding an array of SQL strings. The statements run in the order of the array, and `data` carries one entry per statement, in that order. The two statements below create a table and read it back:
 
 ```sql
 CREATE TABLE IF NOT EXISTS cities (id INTEGER, city TEXT, country TEXT);
@@ -241,21 +242,27 @@ A statement that succeeds carries a `results` object with five fields.
 
 | Field | What it carries |
 | --- | --- |
-| `columns` | The column names of the result set. Empty for a statement that returns no rows |
+| `columns` | The column names of the result set. Empty for a statement that returns no result set, such as an `INSERT`; a `SELECT` that matches no row still lists them |
 | `rows` | One array per row, with the values in column order |
 | `rows_read` | The rows the statement read |
 | `rows_written` | The rows the statement wrote |
 | `query_duration_ms` | How long the statement ran, in milliseconds |
 
-`rows_read` and `rows_written` are the two metrics SQL Database is billed on, and the API returns them for every statement. For the usage each plan includes, refer to [SQL Database limits](/en/documentation/platform/sql-database/limits/).
+The API returns `rows_read` and `rows_written` in the `results` of every statement that succeeds. For SQL Database billing, refer to [Pricing](/en/documentation/fundamentals/pricing/#sql-database).
 
-An empty `statements` array returns `200` with `"data": []`. A single call carrying 100 statements succeeds. The statements themselves are SQLite's SQL: for the syntax each one accepts, refer to the [SQLite language reference](https://www.sqlite.org/lang.html).
+`rows_read` counts the rows the statement read, not the rows it returned. `rows_written` counts every row the engine writes, internal ones included: an `INSERT` into a table with `AUTOINCREMENT` reports `2`, and a `CREATE TABLE` reports `2` or more. An `UPDATE` or a `DELETE` that matches no row reports `0`, with no error.
+
+Each value in `rows` arrives in the JSON type of its SQLite value: an integer or a real number as a number, text as a string, `NULL` as `null`, and a blob as an object, such as `{"base64": "AQI"}`.
+
+An empty `statements` array returns `200` with `"data": []`. One query call carries up to 1,000 statements. A call with more answers `400` with `10065` `List Field Max Length`, and no statement runs.
+
+The statements themselves are SQLite's SQL: for the syntax each one accepts, refer to the [SQLite language reference](https://www.sqlite.org/lang.html). For example, `INSERT … RETURNING id` returns the new identifier in `rows`.
 
 ---
 
 ## Failed statements
 
-A statement that fails does not fail the request. The call returns HTTP `200`, and the entry for that statement carries `error` in place of `results`:
+When a statement fails as it runs, such as on `no such table`, the call still answers HTTP `200`. The statements before it stay applied, its entry carries `error` in place of `results`, and every entry after it is `null`, because those statements do not run:
 
 ```json
 {
@@ -268,9 +275,13 @@ A statement that fails does not fail the request. The call returns HTTP `200`, a
 }
 ```
 
-A client that reads only the HTTP status treats this response as a success. It then reads a `results` key that is not there. Check `data[].error` on every entry before you read `data[].results`, and report an entry that carries `error` as a failed statement.
+A client that reads only the HTTP status treats this response as a success. It then reads a `results` key that is not there. Check each entry of `data` before you read `data[].results`: an entry that carries `error` is a failed statement, and a `null` entry is a statement that did not run.
 
-When the statements cannot be executed at all, the request returns `422` with `14005` `Execute SQL Exception` instead, and `meta.database_name` names the database. The two rejections are therefore read in two different places: a `422` in the `errors` array, and a failed statement inside a `200`.
+When any statement in the array is not valid SQL, such as `SELCT 1`, the call answers `422` with `14005` `Execute SQL Exception`. No statement in that call runs, the earlier ones included. `meta.database_name` names the database.
+
+Statements between `BEGIN` and `COMMIT` in one call apply together. When one of them fails, the call answers `500` with `10067` `Internal Server Error`, and none of the statements inside the transaction is applied.
+
+A response is therefore read in two places: a `422` or a `500` carries an `errors` array, and a statement that fails as it runs carries `error` inside a `200`.
 
 ---
 
@@ -285,13 +296,11 @@ Accept: application/json
 
 A request that carries a body also carries `Content-Type: application/json`.
 
-The account needs the SQL Database permissions for the operation. **View SQL Database** grants permission to view the created databases and their data through the Azion API. **Edit SQL Database** grants permission to create and edit databases and their data through the Azion API. For more information, refer to [Teams Permissions](/en/documentation/fundamentals/teams-permissions/).
-
 ---
 
 ## Errors
 
-A rejected request carries one `errors` array. Each entry names the `code`, the `title`, a `detail`, the `status`, and the field it applies to under `source.pointer`.
+A rejected request carries one `errors` array. Each entry names the `code`, the `title`, a `detail`, and the `status`, and most entries name the field they apply to under `source.pointer`. An authentication error names the header under `source.headers` instead.
 
 ```json
 {
@@ -309,18 +318,25 @@ A rejected request carries one `errors` array. Each entry names the `code`, the 
 }
 ```
 
-| Code | Title | Status | Cause |
-| --- | --- | --- | --- |
-| `10004` | `Not Found` | 404 | No database carries that identifier |
-| `10007` | `Method Not Allowed` | 405 | A `PATCH` or a `PUT` request on a database |
-| `10048` | `Min Length` | 400 | The name is shorter than 6 characters. Returned alongside `14000` |
-| `10059` | `Required Field` | 400 | The query body carries no `statements` key. `source.pointer` is `/data/statements` |
-| `10097` | `Invalid Page Size` | 400 | `page_size` is above 100 |
-| `14000` | `Invalid Database Name Format` | 400 | The name is shorter than 6 or longer than 50 characters, or carries a character other than a letter, a number, or the hyphen |
-| `14001` | `Name Already In Use.` | 400 | The account already holds a database with that name |
-| `14005` | `Execute SQL Exception` | 422 | The statements could not be executed. `meta.database_name` names the database |
+| Code | Title | Status | Cause | What to do |
+| --- | --- | --- | --- | --- |
+| `10001` | `Authentication Failed` | 401 | The token is not valid: `Invalid authentication credentials.` | Send a valid personal token |
+| `10002` | `Not Authenticated` | 401 | The request carries no token: `Authentication credentials were not provided.` | Send `Authorization: Token [TOKEN VALUE]` |
+| `10004` | `Not Found` | 404 | No database carries that identifier | Check the identifier with a list request |
+| `10007` | `Method Not Allowed` | 405 | A `PATCH` or a `PUT` request on a database | Create a database with the name you need |
+| `10046` | `Max Length` | 400 | The name is longer than 50 characters. Returned alongside `14000` | Shorten the name to 50 characters |
+| `10048` | `Min Length` | 400 | The name is shorter than 6 characters. Returned alongside `14000` | Lengthen the name to 6 characters |
+| `10059` | `Required Field` | 400 | A create body carries no `name`, or a query body no `statements`. `source.pointer` is `/data/name` or `/data/statements` | Add the field that `source.pointer` names |
+| `10065` | `List Field Max Length` | 400 | The query body carries more than 1,000 statements. No statement runs | Send at most 1,000 statements per call |
+| `10067` | `Internal Server Error` | 500 | A statement between `BEGIN` and `COMMIT` failed. No statement of the transaction is applied | Correct the statement, then send the transaction again |
+| `10097` | `Invalid Page Size` | 400 | `page_size` is 0 or above 100 | Set `page_size` from 1 to 100 |
+| `14000` | `Invalid Database Name Format` | 400 | The name is shorter than 6 or longer than 50 characters, or carries a character other than a letter, a number, or the hyphen | Use 6 to 50 letters, numbers, or hyphens |
+| `14001` | `Name Already In Use.` | 400 | The account already holds a database with that name | Choose another name |
+| `14002` | `Max Database Limit Reached` | 403 | The account holds its maximum number of databases, which `meta.max_limit` carries | Delete a database, and create once it answers `404` |
+| `14003` | `Database Is Not Ready` | 422 | The query reached a database whose `status` is `creating`, which `meta.status` carries | Send the query once `status` is `created` |
+| `14005` | `Execute SQL Exception` | 422 | A statement is not valid SQL, and no statement runs. `meta.database_name` names the database | Correct the statement, then send the call again |
 
-A statement that fails returns its error as a string inside a `200`, and never in an `errors` array.
+A statement that fails as it runs returns its error as a string inside a `200`, and never in an `errors` array.
 
 | Error string | Cause |
 | --- | --- |
@@ -328,29 +344,29 @@ A statement that fails returns its error as a string inside a `200`, and never i
 | `too many columns on <table>` | The `CREATE TABLE` statement declares more than 2,000 columns |
 | `vector: max size exceeded 65536` | `vector()` received more than 65,536 dimensions |
 
-For the vector types and the functions that build and compare them, refer to [SQL Database Vector Search](/en/documentation/platform/sql-database/vector-search/).
+For the vector types and the functions that build and compare them, refer to [Vector search](/en/documentation/platform/sql-database/vector-search/).
 
 ---
 
 ## Limits
 
-A database name runs 6 to 50 characters, a table holds up to 2,000 columns, and a list response returns up to 100 databases. Every bound on a database, what the platform does past each value, and the usage each plan includes are in [SQL Database limits](/en/documentation/platform/sql-database/limits/).
+A database name runs 6 to 50 characters, a table holds up to 2,000 columns, and a list response returns up to 100 databases. Every bound on a database and what the platform does past each value are in [SQL Database limits](/en/documentation/platform/sql-database/limits/).
 
 ---
 
 ## The runtime API
 
-The operations above are HTTP calls, addressed to `api.azion.com` and authenticated with a personal token. A function running in Azion Runtime reaches the same database a second way: it reads `Database` from the `Azion.Sql` global and calls `Database.open`, which takes the database name, carries no token, and opens a connection to the read replica.
+The operations above are HTTP calls, addressed to `api.azion.com` and authenticated with a personal token. A [Function](/en/documentation/platform/functions/) running in Azion Runtime reaches the same database a second way, through the `Azion.Sql` global. It reads `Database` from that global and calls `Database.open`, which takes the database name and carries no token. The connection applies writes, such as `INSERT` and `UPDATE`, and its reads come from a read replica that can return rows from before a recent write.
 
-That global belongs to the runtime rather than to SQL Database, so its connection, statement, and row objects are documented with the other runtime bindings, in [SQL Database API](/en/documentation/devtools/runtime/api-reference/sql-database/).
+That global belongs to the runtime rather than to SQL Database. Its `Connection`, `Statement`, and `Row` objects are documented with the other runtime bindings, in [SQL Database API](/en/documentation/devtools/runtime/api-reference/sql-database/).
 
 ---
 
 ## The Azion SQL library
 
-The `@aziontech/sql` npm package wraps the same operations for Node and TypeScript. It reads the token from the `AZION_TOKEN` environment variable.
+The `@aziontech/sql` npm package wraps the same operations for Node and TypeScript. It reads the token from the `AZION_TOKEN` environment variable. For the functions the library exports, refer to [Azion SQL library](/en/documentation/devtools/azion-lib/sql/).
 
-The library is not a passthrough, and two differences change what you can read from it. It camelCases the database fields to `lastModified`, `lastEditor`, and `productVersion`. Its query result drops `rows_read`, `rows_written`, and `query_duration_ms`, so an account that meters its own consumption reads those three from the API rather than from the library. For the functions the library exports, refer to [Azion SQL library](/en/documentation/devtools/azion-lib/sql/).
+The library is not a passthrough, and two differences change what you can read from it. It camelCases the database fields to `lastModified`, `lastEditor`, and `productVersion`. Its query result drops `rows_read`, `rows_written`, and `query_duration_ms`. An account that meters its own consumption reads those three from the API rather than from the library.
 
 ---
 
@@ -359,10 +375,8 @@ The library is not a passthrough, and two differences change what you can read f
 <FrameBox>
 <ItemList>
   <DocItem title="How SQL Database works" href="/en/documentation/platform/sql-database/how-it-works/">Where a database is written, where it is read, and what reaches it.</DocItem>
-  <DocItem title="SQL Database limits" href="/en/documentation/platform/sql-database/limits/">Every bound on this page in one table, with the usage each plan includes.</DocItem>
+  <DocItem title="SQL Database limits" href="/en/documentation/platform/sql-database/limits/">Every bound on a database in one table, with the error past each one.</DocItem>
   <DocItem title="Create and manage databases" href="/en/documentation/guides/application-development/data/manage-sql-database/">The procedure behind the four database operations, from Azion Console and the API.</DocItem>
   <DocItem title="Create tables and query data" href="/en/documentation/guides/application-development/data/create-tables-sql-database/">The procedure behind the query operation, with the output each statement returns.</DocItem>
-  <DocItem title="Vector search" href="/en/documentation/platform/sql-database/vector-search/">The vector column types, the distance functions, and the index they need.</DocItem>
-  <DocItem title="SQL Database API" href="/en/documentation/devtools/runtime/api-reference/sql-database/">Reading the same database from a function, with `Azion.Sql`.</DocItem>
 </ItemList>
 </FrameBox>
