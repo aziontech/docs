@@ -11,45 +11,57 @@ permalink: /documentation/guides/ai/agents-and-rag/embed-documents-into-a-vector
 import DocCardGroup from '@aziontech/webkit/doc-card-group'
 import DocCard from '@aziontech/webkit/doc-card'
 
-You turn a document stored in Object Storage into passages, embed each passage with a model on AI Inference, and store the passages and their vectors in a SQL Database table, from a function and the Azion API. To query the table by meaning once it holds vectors, refer to [Vector search](/en/documentation/platform/sql-database/vector-search/).
+You turn a document stored in [Object Storage](/en/documentation/platform/object-storage/) into passages and embed each passage with a model on [AI Inference](/en/documentation/platform/ai-inference/). You store the passages and their vectors in a [SQL Database](/en/documentation/platform/sql-database/) table, from a [Function](/en/documentation/platform/functions/) and the Azion API. To query the table by meaning once it holds vectors, refer to [Vector search](/en/documentation/platform/sql-database/vector-search/).
 
-A retrieval step finds passages by comparing vectors, so every passage needs one, produced by the same model and at the same width as the vector of each later question. The function reads one document per request, embeds all of its passages in one model call, and writes them in one call to the Azion API.
+A retrieval step finds passages by comparing vectors. Every passage needs a vector produced by the same model, at the same width, as the vector of each later question. The Function reads one document per request and embeds all of its passages in one model call. It writes them in one call to the Azion API.
+
+Solid arrows carry the requests, and dotted arrows carry the responses. Each label starts with the number of its step below.
 
 ```mermaid
-%%{init: {"layout": "elk", "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
 flowchart TD
-  Req["POST with the object key"] --> Read["Read the document: azion:storage"]
-  Read --> Split["Split it into passages"]
-  Split --> Embed["Azion.AI.run: one vector per passage"]
-  Embed --> Statements["DELETE the old rows, INSERT one row per passage"]
-  Statements --> Api["Azion API: query endpoint"]
-  Api --> Table[("Vector table and its index")]
+  Client(["Client"])
+  Fn["Function"]
+  Bucket[("Object Storage bucket")]
+  Model["AI Inference: embedding model"]
+  Api["Azion API: query endpoint"]
+  Table[("SQL Database: vector table and index")]
+  Client -->|"1. POST with the object key"| Fn
+  Fn -->|"1. read"| Bucket
+  Bucket -.->|"1. document"| Fn
+  Fn -->|"2. passages"| Model
+  Model -.->|"2. one vector per passage"| Fn
+  Fn -->|"3. DELETE and INSERT statements"| Api
+  Api -->|"4. rows"| Table
+  Api -.->|"3. one entry per statement"| Fn
+  Fn -.->|"1, 4. key and passage count"| Client
 ```
 
-1. A request names the object key of one document, and the function reads that document from the bucket.
-2. The function splits the text into passages.
-3. One call to the embedding model returns a vector for every passage.
-4. The function builds a `DELETE` for the document's earlier rows and one `INSERT` per passage, and sends them to the query endpoint of the Azion API.
-5. The rows land in the vector table, and the vector index covers them.
+1. A request names the object key of one document, and the Function reads that document from the bucket.
+2. The Function splits the text into passages, and one call to the embedding model returns a vector for every passage.
+3. The Function builds a `DELETE` for the document's earlier rows and one `INSERT` per passage. It sends them to the query endpoint of the Azion API.
+4. The rows land in the vector table, and the vector index covers them. The Function answers with the key and the number of passages it stored.
 
 ---
 
 ## Prerequisites
 
-- SQL Database enabled on your account. The product is in Preview and is not enabled by default, so request access through [Technical Support](/en/documentation/support/).
-- A database, its identifier, and a personal token, stored as the `SQL_DATABASE_ID` and `SQL_TOKEN` environment variables, as [Write rows to SQL Database from a function](/en/documentation/guides/application-development/data/write-sql-database-rows-from-a-function/) describes. A function writes a database only through the Azion API, because its own connection is read-only.
+- SQL Database enabled on your account. SQL Database is in Preview. A Preview Platform Resource is not enabled by default: request access through a support ticket before you use it, from [Technical Support](/en/documentation/support/).
+- A database and a personal token. The `SQL_DATABASE_ID` environment variable holds the database identifier, and `SQL_TOKEN` holds the token, as [Write rows to SQL Database from a function](/en/documentation/guides/application-development/data/write-sql-database-rows-from-a-function/) describes. The Function in this guide writes through the Azion API with that token. A Function can also write through `Azion.Sql`.
 - A bucket that holds the documents as UTF-8 text or Markdown files. To create one and upload the files, refer to [Object Storage quickstart](/en/documentation/platform/object-storage/quickstart/).
-- The [Azion CLI](/en/documentation/devtools/cli/quickstart/) installed and authorized, and a function project to add the code to. To create and deploy one, refer to [Deploy a function with Azion CLI](/en/documentation/guides/application-development/functions-and-runtime/deploy-function-with-cli/).
+- The [Azion CLI](/en/documentation/devtools/cli/quickstart/) installed and authorized, and a Function project to add the code to. To create and deploy one, refer to [Deploy a function with Azion CLI](/en/documentation/guides/application-development/functions-and-runtime/deploy-function-with-cli/).
 
-The examples read the bucket `my-bucket`, embed with `Qwen/Qwen3-Embedding-4B` at 1,024 dimensions, write to a table named `passages`, and answer on `www.example.com`. Replace them, `<database-id>`, `<personal-token>`, and `<object-key>` with your own values.
+The examples read the bucket `my-bucket` and embed with the [Qwen3 Embedding 4B](/en/documentation/platform/ai-inference/qwen3-embedding-4b/) model, `Qwen/Qwen3-Embedding-4B`, at 1,024 dimensions. They write to a table named `passages` and answer on `www.example.com`. Replace them, `<database-id>`, `<personal-token>`, and `<object-key>` with your own values.
 
 ---
 
 ## Create the vector table
 
-The vector column declares the width of the vectors it holds, and the embedding request asks for the same width. `Qwen/Qwen3-Embedding-4B` returns the width the `dimensions` field asks for, `256`, `512`, `1024`, or `2048`, so a `F32_BLOB(1024)` column matches a request for `1024`. With `dimensions` set to `4096`, or left out, the vector is `2560` wide. A vector index needs a table with a `ROWID` or a single-column primary key, and its second argument sets the distance metric.
+The vector column declares the width of the vectors it holds, and the embedding request asks for the same width. The model `Qwen/Qwen3-Embedding-4B` returns the width that the `dimensions` field asks for: `256`, `512`, `1024`, or `2048`. An `F32_BLOB(1024)` column therefore matches a request for `1024`. With `dimensions` set to `4096`, or left out, the vector is `2560` wide.
 
-To create the table and its index, send both statements to the query endpoint:
+A vector index needs a table with a `ROWID` or a single-column primary key. The second argument of `libsql_vector_idx` sets the distance metric, `metric=cosine` in this index.
+
+To create the table and its index, send both statements to the query endpoint of the Azion API:
 
 ```bash
 curl --request POST \
@@ -63,13 +75,17 @@ curl --request POST \
   ]}'
 ```
 
-The API answers `200` with `"state": "executed"` and one entry per statement. A statement that fails still answers `200`, with `error` in place of `results` in its entry, so read both entries:
+The API answers `200` with `"state": "executed"` and one entry per statement. Read both entries:
 
 ```json
 {"state":"executed","data":[{"results":{"columns":[],"rows":[],...}},{"results":{"columns":[],"rows":[],...}}]}
 ```
 
-The database holds an empty `passages` table and the `passages_idx` index. The index adds a shadow table, `passages_idx_shadow`, that a table listing shows beside `passages`.
+Statements run in the order of the array. When one fails as it runs, the call still answers `200`: the statements before it stay applied, and its entry carries `error`. Every entry after it is `null`, because those statements do not run.
+
+When any statement is not valid SQL, the call answers `422` with `14005` `Execute SQL Exception`. Then no statement in that call runs, the earlier ones included.
+
+The database holds an empty `passages` table and the `passages_idx` index. The index adds two shadow tables, `passages_idx_shadow` and `libsql_vector_meta_shadow`, that a table listing shows beside `passages`.
 
 The [Build and run customer support AI assistants](/en/documentation/use-cases/build-and-run-ai-workloads/build-and-run-customer-support-ai-assistants/) use case uses the values of this example.
 
@@ -77,7 +93,7 @@ The [Build and run customer support AI assistants](/en/documentation/use-cases/b
 
 ## Embed a document into the table
 
-The function reads the document with the `Storage` class of the `azion:storage` module, which takes the bucket name and no token. It sends every passage in one `input` array, and the model answers with one entry per input in `data`, where `data[].index` is the position of the passage and `data[].embedding` its vector. Each vector goes into its statement as text inside `vector('[...]')`.
+The Function reads the document with the `Storage` class of the `azion:storage` module, which takes the bucket name and no token. It sends every passage to the model in one `input` array. The model answers with one entry per input in `data`: `data[].index` is the position of the passage, and `data[].embedding` is its vector. Each vector goes into its statement as text inside `vector('[...]')`.
 
 The route writes to the database, so it refuses a request that does not carry a secret. To store that secret with the Azion CLI:
 
@@ -91,7 +107,7 @@ The command prints the UUID of the variable it created:
 Created variable with UUID 00000000-0000-0000-0000-000000000005
 ```
 
-To embed one document per request, use this code as the function's entrypoint:
+To embed one document per request, use this code as the Function's entrypoint:
 
 ```javascript
 import Storage from 'azion:storage';
@@ -196,25 +212,27 @@ export default {
 
 The code applies four decisions:
 
-- **One document per request.** One read, one model call, and one write bound the work of each invocation. A function may use 2 seconds of CPU time and 50 outbound `fetch()` calls per invocation.
-- **At most 99 passages per document.** The `DELETE` and 99 `INSERT` statements make 100 statements, and a call carrying 100 statements succeeds. A longer document answers `413`, so split it into two files.
+- **One document per request.** One read, one model call, and one write bound the work of each invocation. A Function can use 2 seconds of CPU time and 50 outbound `fetch()` calls per invocation, as [Functions limits](/en/documentation/platform/functions/limits/) lists.
+- **At most 99 passages per document.** The `DELETE` and 99 `INSERT` statements make 100 statements, under the 1,000 that one query call carries. A longer document answers `413`, so split it into two files.
 - **The width is one constant.** `DIMENSIONS` sets the request, and it must equal the `F32_BLOB` width of the column. A question is comparable with a passage only when the same model produced both vectors at the same width.
 - **A missing key answers `404`.** `get` throws `StorageError: Object not found` for a key that holds no object, and `Bucket not found` for a bucket the account does not have.
 
-Under `azion dev`, `Azion.AI` is `undefined` and `azion:storage` reads the local disk, so deploy the function, as [Deploy a function with Azion CLI](/en/documentation/guides/application-development/functions-and-runtime/deploy-function-with-cli/) shows, and test it there. Then send one document:
+Under `azion dev`, `Azion.AI` is `undefined` and `azion:storage` reads the local disk, so test the deployed Function. [Deploy a function with Azion CLI](/en/documentation/guides/application-development/functions-and-runtime/deploy-function-with-cli/) shows how to deploy it. To send one document:
 
 ```bash
 curl -X POST 'https://www.example.com/?key=<object-key>' \
   -H 'Authorization: Bearer <ingest-secret>'
 ```
 
-The function answers with the key and the number of passages it stored, such as `{"key":"<object-key>","passages":3}`. A request without the `Authorization` header answers `401`. The table holds one row per passage of the document, each with its vector.
+The Function answers with the key and the number of passages it stored, such as `{"key":"<object-key>","passages":3}`. A request without the `Authorization` header answers `401`. The table holds one row per passage of the document, each with its vector.
+
+When a statement fails as it runs, the Function answers `502`, but the statements before it stay applied, such as the `DELETE` when an `INSERT` fails.
 
 ---
 
 ## Confirm the passages carry vectors
 
-To count the rows of the document that hold a vector, send a `SELECT` to the query endpoint:
+To count the rows of the document that hold a vector, send a `SELECT` to the query endpoint of the Azion API:
 
 ```bash
 curl --request POST \
@@ -225,7 +243,7 @@ curl --request POST \
   --data '{"statements":["SELECT COUNT(*) AS passages FROM passages WHERE source = '\''<object-key>'\'' AND embedding IS NOT NULL;"]}'
 ```
 
-The single entry in `data` carries `results`, whose one row holds the number the function returned:
+The single entry in `data` carries `results`, whose one row holds the number the Function returned:
 
 ```json
 {"state":"executed","data":[{"results":{"columns":["passages"],"rows":[[3]],...}}]}
@@ -238,8 +256,7 @@ Every passage of the document carries a vector, and `vector_top_k` on `passages_
 ## Next steps
 
 <DocCardGroup cols={2}>
+  <DocCard title="Answer questions from a vector table" href="/en/documentation/guides/ai/agents-and-rag/answer-questions-from-a-vector-table/" label="Answer a question from the passages of this table, with a chat model that cites them." />
   <DocCard title="Vector search" href="/en/documentation/platform/sql-database/vector-search/" label="Query the passages with vector_top_k, and read the distance functions and index bounds." />
-  <DocCard title="Qwen3 Embedding 4B" href="/en/documentation/platform/ai-inference/qwen3-embedding-4b/" label="The model id, the widths it returns, and its context length." />
-  <DocCard title="Write rows to SQL Database from a function" href="/en/documentation/guides/application-development/data/write-sql-database-rows-from-a-function/" label="Store the database credentials and check the result of every statement a function sends." />
-  <DocCard title="Build and run customer support AI assistants" href="/en/documentation/use-cases/build-and-run-ai-workloads/build-and-run-customer-support-ai-assistants/" label="An assistant that ingests a documentation bucket this way and answers questions from the passages." />
+  <DocCard title="Qwen3 Embedding 4B" href="/en/documentation/platform/ai-inference/qwen3-embedding-4b/" label="Pick another output width for the embeddings, and read the request fields of the model." />
 </DocCardGroup>

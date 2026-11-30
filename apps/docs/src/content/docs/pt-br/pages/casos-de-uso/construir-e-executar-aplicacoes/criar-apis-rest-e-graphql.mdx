@@ -17,7 +17,7 @@ Este caso de uso não cobre APIs que reagem a eventos em vez de chamadores, que 
 ## Pré-requisitos
 
 - Uma conta Azion. Se você ainda não tem uma, [crie uma conta](https://console.azion.com/signup).
-- SQL Database habilitado na sua conta e a permissão **Edit SQL Database**. O produto está em Preview, então solicite acesso pelo [Technical Support](/pt-br/documentacao/suporte/).
+- SQL Database habilitado na sua conta e um [personal token](/pt-br/documentacao/guias/plataforma/conta-e-billing/personal-tokens/). SQL Database está em Preview, então solicite acesso pelo [Technical Support](/pt-br/documentacao/suporte/).
 
 ---
 
@@ -64,8 +64,8 @@ flowchart TD
 1. A requisição de um cliente chega ao workload no domínio da API, que a entrega à aplicação, e uma regra da aplicação executa a function da API. O Real-Time Metrics reporta as requisições por status code e o tempo médio delas.
 2. A function compara o método e o caminho. Um caminho fora de `/api/tasks` responde `404`.
 3. Um `GET` da lista de tarefas é respondido pela cópia que a function guardou no Cache. Quando não existe cópia, a function lê as linhas em uma read replica e guarda a nova resposta por 60 segundos.
-4. Um `GET` de uma tarefa abre uma conexão com uma read replica do banco de dados com `Database.open`, que recebe o nome do banco de dados e nenhum token, então os dados de que uma leitura precisa ficam dentro da Azion.
-5. Um `POST` ou um `DELETE` envia o statement ao endpoint de query do banco de dados na Azion API, com o personal token que a function lê de uma variável de ambiente, porque a instância principal é a única que aplica gravações. As réplicas passam a ter a mudança em seguida. O endpoint responde `200` mesmo quando um statement falha durante a execução, com `error` na entrada desse statement, e `422` quando não consegue executar os statements.
+4. Um `GET` de uma tarefa lê a linha em uma read replica do banco de dados por `Database.open`, que recebe o nome do banco de dados e nenhum token, então os dados de que uma leitura precisa ficam dentro da Azion.
+5. Um `POST` ou um `DELETE` envia o statement ao endpoint de query do banco de dados na Azion API, com o personal token que a function lê de uma variável de ambiente, e a gravação chega à instância principal, a única que aplica gravações. As réplicas passam a ter a mudança em seguida. O endpoint responde `200` mesmo quando um statement falha durante a execução: os statements anteriores continuam aplicados, a entrada desse statement carrega `error` e as entradas depois dele são `null`. Ele responde `422` quando um statement não é SQL válido, e nesse caso nenhum statement é executado.
 6. Depois de uma gravação, a function apaga a resposta de lista guardada, para que a requisição de lista seguinte leia as linhas de novo.
 
 O Real-Time Metrics lê o que a aplicação registra e não muda nada no caminho da requisição.
@@ -96,13 +96,13 @@ A API de tarefas guarda os registros em uma tabela de um banco de dados chamado 
 
 ### Credenciais de gravação da function
 
-Uma function lê um banco de dados por uma réplica somente leitura, e um statement que grava falha nela com ``attempt to write a readonly database``. Por isso, a function da API envia as gravações para a Azion API e precisa de dois valores para isso: o identificador do banco de dados e um personal token.
+Uma function lê um banco de dados por uma réplica de leitura e também pode gravar pelo `Azion.Sql`. A function da API, em vez disso, envia as gravações para a Azion API e precisa de dois valores para isso: o identificador do banco de dados e um personal token.
 
 ### Function da API
 
 A function da API é um handler ES Modules que implementa todos os endpoints sob `/api/tasks`. Ela lê com a classe `Database` do global `Azion.Sql`.
 
-A resposta de lista fica em cache sob `max-age=60`. Todo `POST` e todo `DELETE` apaga essa cópia depois da gravação, então os 60 segundos só limitam por quanto tempo uma lista fica desatualizada quando essa exclusão não roda.
+A resposta de lista fica em cache sob `max-age=60`. Todo `POST` e todo `DELETE` apaga essa cópia depois da gravação, e a requisição de lista seguinte lê as linhas em uma read replica. Essa réplica ainda pode retornar linhas de antes da gravação: uma mudança pode levar um minuto ou mais para chegar a ela, e nenhuma duração é garantida.
 
 O código toma mais três decisões:
 
@@ -125,8 +125,8 @@ O código toma mais três decisões:
 
 ## Boas práticas
 
-- **Leia pela réplica e grave pela API.** `Database.open` chega a uma read replica sem token e recusa gravações. Enviar as leituras para a API gasta o personal token em toda chamada e adiciona uma requisição que a réplica responde diretamente. Para como a instância principal e as réplicas dividem o trabalho, consulte [Como o SQL Database funciona](/pt-br/documentacao/plataforma/sql-database/como-funciona/).
-- **Verifique cada statement, não o status HTTP.** Um statement que falha retorna `200` com `error` na entrada dele. Um cliente que lê só o status reporta um insert que falhou como sucesso, e o registro nunca é gravado.
+- **Leia pela réplica e grave pela API.** `Database.open` abre o banco de dados pelo nome sem token, e uma read replica responde às leituras dele. Enviar as leituras para a API gasta o personal token em toda chamada e adiciona uma requisição que a réplica responde diretamente. A conexão que `Database.open` retorna também pode gravar, mas não retorna as linhas de `INSERT … RETURNING`, como o `id` com que um endpoint responde. Uma gravação enviada à API as retorna. Para como a instância principal e as réplicas dividem o trabalho, consulte [Como o SQL Database funciona](/pt-br/documentacao/plataforma/sql-database/como-funciona/).
+- **Verifique cada statement, não o status HTTP.** Quando um statement falha ao ser executado, a chamada retorna `200`: os statements anteriores continuam aplicados, a entrada dele carrega `error` e as entradas depois dele são `null`. Quando um statement não é SQL válido, a chamada responde `422`, e nenhum statement é executado. Um cliente que lê só o status reporta um insert que falhou como sucesso, e o registro nunca é gravado.
 - **Dê à function um token só dela, com uma expiração planejada.** Um personal token expira na data escolhida quando ele é criado, e todas as gravações falham a partir desse momento. Um token usado só pela function pode ser substituído e implantado de novo sem mexer no token da CLI. Para as opções de expiração, consulte [Personal tokens](/pt-br/documentacao/guias/plataforma/conta-e-billing/personal-tokens/).
 - **Nunca monte um statement a partir do texto bruto da requisição.** O endpoint de query recebe strings SQL, então um título que carrega uma aspa muda o statement que o banco de dados executa. Coloque os valores de texto entre aspas e duplique as aspas deles, como `sqlText` faz, e valide cada campo antes que ele chegue a um statement.
 - **Guarde em cache só o que todo cliente pode ler.** Uma resposta guardada com a Cache API é devolvida a qualquer requisição seguinte com a mesma chave. Guarde em cache respostas de lista e de consulta que são as mesmas para todo cliente, e nunca uma resposta construída a partir das credenciais de um cliente.
