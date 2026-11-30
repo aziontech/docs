@@ -3,8 +3,10 @@ import { getNavData, type Lang } from '~/nav/index';
 import { DOCS_BASE, pageHref, text, type NavData } from '~/nav/resolve';
 import type { NavNode, NavTree } from '~/nav/schema';
 import {
+	LISTED_VERSION_IDS,
 	PLATFORM_VERSIONS,
 	VERSION_IDS,
+	coversListedVersions,
 	sortVersions,
 	type PageAvailability,
 	type PlatformVersion,
@@ -199,7 +201,7 @@ function indexTree(data: NavData, tree: NavTree, lang: Lang, rootLabel?: string)
 						),
 					};
 					const versions = sortVersions(facts.versions ?? tree.versions ?? VERSION_IDS);
-					if (versions.length > 0 && versions.length < VERSION_IDS.length) page.versions = versions;
+					if (versions.length > 0 && !coversListedVersions(versions)) page.versions = versions;
 					const stage = facts.stage ?? tree.stage;
 					if (stage) page.stage = stage;
 					into.pages.push(page);
@@ -337,10 +339,11 @@ export function availabilityTag(
  * unrestricted, generally available page. Nothing is filtered: the lines say what applies. */
 export function twinAvailabilityNote(availability: PageAvailability, lang: Lang): string {
 	const restricted =
-		availability.versions.length > 0 && availability.versions.length < VERSION_IDS.length;
+		availability.versions.length > 0 && !coversListedVersions(availability.versions);
 	const lines: string[] = [];
 	if (restricted) {
-		const others = VERSION_IDS.filter((id) => !availability.versions.includes(id));
+		// Only versions a reader can choose: an unlisted version stays out of the agent outputs.
+		const others = LISTED_VERSION_IDS.filter((id) => !availability.versions.includes(id));
 		lines.push(
 			lang === 'en'
 				? `Platform versions: this page applies to ${versionList(availability.versions, lang)} only, not to ${versionList(others, lang)}.`

@@ -13,6 +13,7 @@ import type {
 import {
 	CURRENT_VERSION,
 	VERSION_IDS,
+	coversListedVersions,
 	sortVersions,
 	type PageAvailability,
 	type PlatformVersion,
@@ -353,7 +354,7 @@ function nodeVersions(
 		(target ? undefined : owner?.versions);
 	if (!declared?.length) return undefined;
 	const sorted = sortVersions(declared);
-	return sorted.length === VERSION_IDS.length ? undefined : sorted;
+	return coversListedVersions(sorted) ? undefined : sorted;
 }
 
 /** The stage a row shows: the tree it opens, or the page's own frontmatter stage. Never inherited by every row of a staged tree. */
@@ -363,20 +364,18 @@ function nodeStage(data: NavData, node: NavNode, lang: Lang): Stage | undefined 
 }
 
 /**
- * The versions the row tags itself with: the ones its own page declares in frontmatter (not
- * inherited from a tree), minus the current platform version, which is the default and needs no
- * tag. Undefined = nothing to tag.
+ * The versions the row tags itself with: the ones its own page declares in frontmatter, only when
+ * they leave out the current platform version, so `[v3, v4]` gets no tag. Undefined = no tag.
  */
 function nodeOwnVersions(data: NavData, node: NavNode, lang: Lang): PlatformVersion[] | undefined {
 	const declared = node.page ? pageFacts(data, node.page, lang)?.versions : undefined;
 	if (!declared?.length) return undefined;
 	const sorted = sortVersions(declared);
-	if (sorted.length === VERSION_IDS.length) return undefined;
-	const tagged = sorted.filter((version) => version !== CURRENT_VERSION);
-	return tagged.length ? tagged : undefined;
+	if (coversListedVersions(sorted) || sorted.includes(CURRENT_VERSION)) return undefined;
+	return sorted;
 }
 
-/** Whether a hidden row of an older version stands in for a visible row of the current one. */
+/** Whether a hidden row of another version stands in for a visible row of the current one. */
 function replacesVisibleRow(
 	data: NavData,
 	node: NavNode,
@@ -412,7 +411,7 @@ function toMenuNodes(
 		const stage = nodeStage(data, node, lang);
 		const ownVersions = nodeOwnVersions(data, node, lang);
 
-		// A hidden row stays hidden, unless it exists only in an older version and stands in for a
+		// A hidden row stays hidden, unless it exists only in another version and stands in for a
 		// visible row of the current one: then the client shows it when that version is chosen.
 		if (node.hidden && !replacesVisibleRow(data, node, versions, lang, owner)) {
 			const href = nodeHref(data, node, lang, owner);
@@ -1103,9 +1102,7 @@ export function buildGuidesHome(data: NavData, treeId: string, lang: Lang): Guid
 					const products = row.products ?? [];
 					const facts = pageFacts(data, row.page, lang);
 					const versions =
-						facts?.versions && facts.versions.length < VERSION_IDS.length
-							? facts.versions
-							: undefined;
+						facts?.versions && !coversListedVersions(facts.versions) ? facts.versions : undefined;
 					push({
 						label: nodeLabel(data, row, lang),
 						href,

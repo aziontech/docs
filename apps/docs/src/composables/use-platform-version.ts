@@ -4,7 +4,7 @@ import {
 	CURRENT_VERSION,
 	VERSION_PARAM,
 	VERSION_STORAGE_KEY,
-	isPlatformVersion,
+	isListedVersion,
 	type PlatformVersion,
 } from '~/nav/versions';
 
@@ -29,17 +29,18 @@ function clearParam(): void {
 	}
 }
 
-// The pre-paint script has already stored a valid `?api=`, so storage holds the choice.
+// The pre-paint script has already stored a valid `?api=`, so storage holds the choice. Only a
+// version the select lists counts: an unlisted one is shown only by its own pages.
 function readStored(): PlatformVersion | undefined {
 	try {
 		const stored = window.localStorage.getItem(VERSION_STORAGE_KEY);
-		if (isPlatformVersion(stored)) return stored;
+		if (isListedVersion(stored)) return stored;
 	} catch {
 		// storage blocked
 	}
 	try {
 		const fromUrl = new URL(window.location.href).searchParams.get(VERSION_PARAM);
-		if (isPlatformVersion(fromUrl)) return fromUrl;
+		if (isListedVersion(fromUrl)) return fromUrl;
 	} catch {
 		// no usable URL
 	}
