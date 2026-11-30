@@ -5,13 +5,15 @@ import {
 	resolveBreadcrumb,
 	resolveHubList,
 	resolveNeighbours,
+	resolvePageAvailability,
 	resolveSidebar,
 	targetPermalink,
 	walkTree,
 	type NavData,
 	type PageIndex,
 } from './resolve';
-import { navNode, navTree, type NavNode } from './schema';
+import { navNode, navTree, platformVersionList, type NavNode } from './schema';
+import { LISTED_VERSION_IDS, VERSION_IDS, coversListedVersions, isListedVersion } from './versions';
 
 const pages: PageIndex = new Map([
 	['root', { en: { permalink: '/documentation/product/', title: 'Product' } }],
@@ -293,5 +295,140 @@ describe('resolveHubList', () => {
 			description: 'Consulte cada configuração.',
 			target: '_self',
 		});
+	});
+});
+
+describe('platform versions', () => {
+	const versioned: PageIndex = new Map([
+		['root', { en: { permalink: '/documentation/product/', title: 'Product' } }],
+		[
+			'apps',
+			{
+				en: {
+					permalink: '/documentation/product/apps/',
+					title: 'Apps',
+					versions: ['v4'],
+					counterpart: { v6: 'apps_v6' },
+				},
+			},
+		],
+		[
+			'apps_v6',
+			{
+				en: {
+					permalink: '/documentation/product/apps/v6/',
+					title: 'Apps',
+					versions: ['v6'],
+					stage: 'preview',
+					counterpart: { v4: 'apps' },
+				},
+			},
+		],
+		[
+			'environments',
+			{
+				en: {
+					permalink: '/documentation/product/environments/',
+					title: 'Environments',
+					versions: ['v6'],
+					stage: 'preview',
+				},
+			},
+		],
+		[
+			'certs',
+			{
+				en: { permalink: '/documentation/product/certs/', title: 'Certs', versions: ['v3', 'v4'] },
+			},
+		],
+		[
+			'legacy',
+			{ en: { permalink: '/documentation/product/legacy/', title: 'Legacy', versions: ['v3'] } },
+		],
+	]);
+	const tree = navTree.parse({
+		id: 'product',
+		title: { en: 'Product' },
+		path: { en: 'product' },
+		root: 'root',
+		groups: [
+			{
+				items: [
+					{ page: 'root' },
+					{ page: 'apps' },
+					{ page: 'apps_v6', hidden: true },
+					{ page: 'environments' },
+					{ page: 'certs' },
+					{ page: 'legacy' },
+				],
+			},
+		],
+	});
+	const nav: NavData = {
+		root: { groups: [] },
+		trees: new Map([['product', tree]]),
+		pages: versioned,
+	};
+	const rows = () =>
+		resolveSidebar(nav, buildNavIndex(nav, 'en'), '/en/documentation/product/', 'en', {
+			allProducts: 'All',
+		}).groups[0].items;
+	const row = (label: string, index = 0) => rows().filter((item) => item.label === label)[index];
+
+	test('v6 is valid in the frontmatter and the trees, but not listed in the select', () => {
+		expect(platformVersionList.safeParse(['v6']).success).toBe(true);
+		expect(navTree.safeParse({ ...tree, versions: ['v6'], counterpart: { v4: 'x' } }).success).toBe(
+			true
+		);
+		expect(VERSION_IDS).toContain('v6');
+		expect(LISTED_VERSION_IDS).not.toContain('v6');
+		expect(isListedVersion('v6')).toBe(false);
+		expect(isListedVersion('v4')).toBe(true);
+	});
+
+	test('a page of every listed version is unrestricted', () => {
+		expect(coversListedVersions(['v3', 'v4'])).toBe(true);
+		expect(coversListedVersions(['v4'])).toBe(false);
+		expect(row('Certs').versions).toBeUndefined();
+		expect(row('Certs').ownVersions).toBeUndefined();
+	});
+
+	test('a page of the current version and an older one carries no version tag', () => {
+		expect(row('Apps').ownVersions).toBeUndefined();
+		expect(row('Legacy').ownVersions).toEqual(['v3']);
+	});
+
+	test('a hidden v6 row stands in for the visible v4 row', () => {
+		const stand = rows().filter((item) => item.label === 'Apps');
+		expect(stand).toHaveLength(2);
+		expect(stand[1].versions).toEqual(['v6']);
+		expect(stand[1].stage).toBe('preview');
+	});
+
+	test('a page that exists only in v6 is a visible row restricted to v6', () => {
+		expect(row('Environments').versions).toEqual(['v6']);
+		expect(row('Environments').ownVersions).toEqual(['v6']);
+	});
+
+	test('the availability of a v6 page names its v4 counterpart', () => {
+		const availability = resolvePageAvailability(
+			nav,
+			buildNavIndex(nav, 'en'),
+			'/en/documentation/product/apps/v6/',
+			'en'
+		);
+		expect(availability.versions).toEqual(['v6']);
+		expect(availability.stage).toBe('preview');
+		expect(availability.counterparts.v4?.href).toBe('/en/documentation/product/apps/');
+	});
+
+	test('a page with no versions covers every version, v6 included', () => {
+		const availability = resolvePageAvailability(
+			nav,
+			buildNavIndex(nav, 'en'),
+			'/en/documentation/product/',
+			'en'
+		);
+		expect(availability.versions).toEqual(['v6', 'v4', 'v3']);
 	});
 });

@@ -115,7 +115,7 @@ defineSlots<{
 	'version-select'(): unknown;
 }>();
 
-withDefaults(
+const props = withDefaults(
 	defineProps<{
 		menuGroups?: MenuGroupNode[] | null;
 		menuActiveId?: string;
@@ -158,7 +158,7 @@ withDefaults(
 			preview: 'Preview',
 			deprecated: 'Deprecated',
 		}),
-		menuVersionLabels: () => ({ v3: 'v3.x', v4: 'v4.x' }),
+		menuVersionLabels: () => ({ v3: 'v3.x', v4: 'v4.x', v6: 'v6.x' }),
 		directoryGroups: null,
 		directoryAriaLabel: 'Directory',
 		themeLabel: 'Theme',
@@ -175,7 +175,8 @@ let watcher: MutationObserver | null = null;
 
 function readVersion() {
 	const value = document.documentElement.getAttribute('data-platform-version');
-	version.value = value === 'v3' || value === 'v4' ? value : 'v4';
+	// Every known version has a label, so the labels say which values are valid.
+	version.value = value && value in props.menuVersionLabels ? (value as PlatformVersion) : 'v4';
 }
 
 function onPaletteOpen() {

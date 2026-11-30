@@ -5,11 +5,14 @@
 export const PLATFORM_VERSIONS = [
 	// The interface names a version by its release line: `label` in sentences (the banner, the
 	// agent outputs), `short` in the select and the menu's tags. Authored prose keeps "API v4".
+	// A version with `listed: false` is valid in the frontmatter and the trees, and its pages build,
+	// but the select, the menu filter, and the agent outputs leave it out until it is listed.
+	{ id: 'v6', label: 'API v6.x', short: 'v6.x', stage: 'preview', listed: false },
 	{ id: 'v4', label: 'API v4.x', short: 'v4.x', current: true },
 	{ id: 'v3', label: 'API v3.x', short: 'v3.x', stage: 'deprecated' },
 ] as const;
 
-export type PlatformVersion = 'v3' | 'v4';
+export type PlatformVersion = 'v3' | 'v4' | 'v6';
 
 /** A page with no stage is generally available. */
 export type Stage = 'experimental' | 'preview' | 'deprecated';
@@ -21,6 +24,11 @@ export const VERSION_PARAM = 'api';
 
 /** Every version id, in the order of PLATFORM_VERSIONS. */
 export const VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.map((version) => version.id);
+
+/** The versions a reader can choose: the select lists them, and a stored choice or `?api=` must be one. */
+export const LISTED_VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.filter(
+	(version) => !('listed' in version) || version.listed
+).map((version) => version.id);
 
 /** What a page tells the version select and the page header. */
 export interface PageAvailability {
@@ -36,6 +44,19 @@ export interface PageAvailability {
 
 export function isPlatformVersion(value: unknown): value is PlatformVersion {
 	return typeof value === 'string' && (VERSION_IDS as string[]).includes(value);
+}
+
+/** Whether a reader can choose the version in the select. */
+export function isListedVersion(value: unknown): value is PlatformVersion {
+	return typeof value === 'string' && (LISTED_VERSION_IDS as string[]).includes(value);
+}
+
+/**
+ * Whether a list covers every version a reader can choose. Such a page is unrestricted: the menu
+ * shows it in every version, and it carries no version tag and no version note.
+ */
+export function coversListedVersions(versions: readonly PlatformVersion[]): boolean {
+	return LISTED_VERSION_IDS.every((id) => versions.includes(id));
 }
 
 /** Order a list of versions as PLATFORM_VERSIONS does, without duplicates. */

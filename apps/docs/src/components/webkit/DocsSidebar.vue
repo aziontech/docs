@@ -59,7 +59,7 @@ withDefaults(defineProps<DocsSidebarProps>(), {
 		preview: 'Preview',
 		deprecated: 'Deprecated',
 	}),
-	versionLabels: () => ({ v3: 'v3.x', v4: 'v4.x' }),
+	versionLabels: () => ({ v3: 'v3.x', v4: 'v4.x', v6: 'v6.x' }),
 });
 
 const filter = ref('');

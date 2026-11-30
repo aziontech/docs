@@ -5,13 +5,13 @@
 	     The action takes the reader to the equivalent page in the current version. -->
 	<Message
 		v-if="notCurrent"
-		severity="warning"
+		:severity="severity"
 		size="medium"
 		:closable="false"
 		:action-label="actionLabel"
 		@action="goToCounterpart"
 	>
-		{{ fill(labels.bannerMessage, { version: labelOf(notCurrent) }) }}
+		{{ fill(message, { version: labelOf(notCurrent) }) }}
 	</Message>
 </template>
 
@@ -26,11 +26,12 @@ import {
 	pageVersionOf,
 	type PageAvailability,
 	type PlatformVersion,
+	type Stage,
 } from '~/nav/versions';
 
 export interface PageAvailabilityLabels {
-	/** Template with `{version}`: what the page documents. */
-	bannerMessage: string;
+	/** Templates with `{version}`: what the page documents, by the stage of that version (`ga` when it has none). */
+	bannerMessages: Record<Stage | 'ga', string>;
 	/** Template with `{name}`: the action that opens the equivalent page in the current version. */
 	bannerAction: string;
 	/** Template with `{version}`: the same action when the equivalent page shares this page's title. */
@@ -58,6 +59,18 @@ const notCurrent = computed(() => {
 	const only = pageVersionOf(props.availability);
 	return only && only !== CURRENT_VERSION ? only : undefined;
 });
+const stageOf = (id: PlatformVersion): Stage | undefined => {
+	const entry = PLATFORM_VERSIONS.find((item) => item.id === id);
+	return entry && 'stage' in entry ? entry.stage : undefined;
+};
+const message = computed(() =>
+	notCurrent.value ? props.labels.bannerMessages[stageOf(notCurrent.value) ?? 'ga'] : ''
+);
+// A deprecated version warns; a version that is not out yet only informs.
+const severity = computed(() =>
+	notCurrent.value && stageOf(notCurrent.value) === 'deprecated' ? 'warning' : 'info'
+);
+
 const counterpart = computed(() => props.availability.counterparts[CURRENT_VERSION]);
 
 // "Go to Workloads" names a different product; "Go to How to provision files" would name this page.

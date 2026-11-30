@@ -83,7 +83,7 @@ import { usePlatformVersion } from '~/composables/use-platform-version';
 import {
 	CURRENT_VERSION,
 	PLATFORM_VERSIONS,
-	isPlatformVersion,
+	isListedVersion,
 	pageVersionOf,
 	type PageAvailability,
 } from '~/nav/versions';
@@ -123,9 +123,10 @@ const STAGE_SEVERITY = {
 	deprecated: 'warning',
 } as const;
 
-// Each version with the tag beside it in the list: its stage, or the word for the current version.
+// Each version a reader can choose, with the tag beside it in the list: its stage, or the word for
+// the current version. An unlisted version stays out of the list, though its own pages show it.
 const options = computed(() =>
-	PLATFORM_VERSIONS.map((option) => {
+	PLATFORM_VERSIONS.filter((option) => isListedVersion(option.id)).map((option) => {
 		const stage = 'stage' in option ? option.stage : undefined;
 		const status = stage
 			? { label: props.labels.stages[stage], severity: STAGE_SEVERITY[stage] }
@@ -162,7 +163,7 @@ function onDropdownSelect(_event: MouseEvent | KeyboardEvent, value: string | nu
  * home. The choice is stored first, even when it is the version the page already shows.
  */
 function onSelect(next: unknown) {
-	if (!isPlatformVersion(next)) return;
+	if (!isListedVersion(next)) return;
 	setVersion(next);
 	const page = props.availability;
 	if (page.versions.includes(next)) return;

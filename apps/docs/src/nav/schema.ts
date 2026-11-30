@@ -11,7 +11,7 @@ const localized = z.object({
 export type Localized = z.infer<typeof localized>;
 
 /** Kept literal so the inferred types match PlatformVersion and Stage in versions.ts. */
-const platformVersionId = z.enum(['v3', 'v4']);
+const platformVersionId = z.enum(['v3', 'v4', 'v6']);
 /** The platform versions a tree or page is compatible with; absent means all. */
 export const platformVersionList = z.array(platformVersionId).min(1);
 export const stageValue = z.enum(['experimental', 'preview', 'deprecated']);

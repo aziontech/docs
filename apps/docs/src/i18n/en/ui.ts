@@ -198,7 +198,12 @@ export default {
 		'Scheduled for termination and removal, with no SLA and no commitment to fix bugs, so copy your data or migrate before the notified end-of-life date.',
 	'pageAvailability.stageCta': 'About release stages',
 	'pageAvailability.stageHref': '/en/documentation/agreements/tos/#13-product-release-stages',
-	'pageAvailability.banner.message': 'This page documents {version}, which is deprecated.',
+	'pageAvailability.banner.message': 'This page documents {version}.',
+	'pageAvailability.banner.message.experimental':
+		'This page documents {version}, which is experimental.',
+	'pageAvailability.banner.message.preview': 'This page documents {version}, which is in preview.',
+	'pageAvailability.banner.message.deprecated':
+		'This page documents {version}, which is deprecated.',
 	'pageAvailability.banner.action': 'Go to {name}',
 	'pageAvailability.banner.actionVersion': 'Go to the {version} version',
 };
