@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.9.0](https://github.com/aziontech/docs/compare/docs-v2.8.0...docs-v2.9.0) (2026-11-30)
+
+
+### Features
+
+* **style-guide:** add the rules for documenting platform versions ([#2716](https://github.com/aziontech/docs/issues/2716)) ([fc5aaf8](https://github.com/aziontech/docs/commit/fc5aaf8f5b78cd4b3c2cb460cf29e7e8c22c9ba9))
+
+
+### Bug Fixes
+
+* **data-stream:** test the Data Stream section against the product and correct the pages ([#2714](https://github.com/aziontech/docs/issues/2714)) ([0b1ab48](https://github.com/aziontech/docs/commit/0b1ab48679f14e453d0a093a186624ac14656bb7))
+* **edge-dns:** test the Edge DNS section against the product and correct the pages ([#2710](https://github.com/aziontech/docs/issues/2710)) ([b631472](https://github.com/aziontech/docs/commit/b6314723b7ed9f190d66afe6db5d6434e6e06537))
+* **edge-pulse:** test the Overview against the product and rebuild it ([#2717](https://github.com/aziontech/docs/issues/2717)) ([e0c6dec](https://github.com/aziontech/docs/commit/e0c6decfebf8ed16f3fab4320da3db9ae087eda2))
+* **edge-pulse:** test the Quickstart and How it works against the product and rebuild them ([#2720](https://github.com/aziontech/docs/issues/2720)) ([1f5eb4d](https://github.com/aziontech/docs/commit/1f5eb4de8fa105cf0be182af8d369e229d1682a9))
+* **object-storage:** test the Object Storage section against the product and correct the pages ([#2712](https://github.com/aziontech/docs/issues/2712)) ([fcb2a30](https://github.com/aziontech/docs/commit/fcb2a300dc6fc24d79e004c8967b0e89460ff46b))
+* **real-time-events:** verify the Overview, Quickstart, How it works, and Limits against the product ([#2715](https://github.com/aziontech/docs/issues/2715)) ([a19a861](https://github.com/aziontech/docs/commit/a19a8613f42979a06433c6dfbad7d359ab3d37ed))
+
+
+### Documentation
+
+* **azion-lib:** add npm, Yarn, and pnpm install commands to the usage pages ([#2699](https://github.com/aziontech/docs/issues/2699)) ([cd8fe5e](https://github.com/aziontech/docs/commit/cd8fe5e94c0926399d25b2e3390fcbbba07e3d01))
+
 ## [2.8.0](https://github.com/aziontech/docs/compare/docs-v2.7.0...docs-v2.8.0) (2026-11-26)
 
 
