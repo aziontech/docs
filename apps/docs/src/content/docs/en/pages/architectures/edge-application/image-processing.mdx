@@ -1,23 +1,22 @@
 ---
 title: Origin-backed image optimization proxy
 description: >-
-  Transform images fetched from your own origin with Image Processor, and
-  serve each variant from Cache on later requests.
-meta_tags: 'reference architecture, image optimization proxy, Image Processor, origin, Applications, Rules Engine, Cache, Workloads'
+  Build each image variant from the original on your origin with Image
+  Processor, fetch the original through a Connector, and cache every variant.
+meta_tags: 'reference architecture, image optimization proxy, Image Processor, origin, connector, Applications, Cache, Real-Time Metrics'
 namespace: docs_arch_image_processing
 permalink: /documentation/use-cases/improve-performance-and-reliability/image-processing/
 ---
 
-import DocButton from '~/components/webkit/DocButton.vue'
 import FrameBox from '@aziontech/webkit/frame-box'
 import ItemList from '@aziontech/webkit/item-list'
 import DocItem from '@aziontech/webkit/doc-item'
 
-Serving an image at its original size and format costs load time and storage. Every device receives the same file regardless of screen size, and every size or format an application needs must be produced and stored in advance.
+This design serves teams whose original images stay on their own origin or CMS. A page needs each image at the size and format it displays, and preparing every variant in advance means one stored file per variant.
 
-[Image Processor](/en/documentation/platform/applications/image-processor/) removes that need. A request for an image can carry a query string that describes a transformation. The transformation can resize or crop the image, convert its format, or apply a filter such as a watermark. Image Processor returns a derived image built from a single source file on the origin. The source is never modified, and the derived image is never stored as a separate asset. The design fits teams whose originals stay on their own origin or CMS, and implements the use case [Optimize images for websites and mobile apps](/en/documentation/use-cases/improve-performance-and-reliability/optimize-images-for-websites-and-mobile-apps/).
+Rules on an [Application](/en/documentation/platform/applications/) hand the image paths to [Image Processor](/en/documentation/platform/applications/image-processor/). Image Processor builds each variant on request from the original, which a [Connector](/en/documentation/platform/connectors/) fetches from your origin. [Cache](/en/documentation/platform/applications/cache/) stores every variant, so the origin keeps one original per image. [Real-Time Metrics](/en/documentation/platform/real-time-metrics/) shows the bytes Image Processor saved and the share of requests the cache answered.
 
----
+This design is the architecture of the use case [Optimize images for websites and mobile apps](/en/documentation/use-cases/improve-performance-and-reliability/optimize-images-for-websites-and-mobile-apps/).
 
 ## Architecture diagram
 
@@ -27,9 +26,9 @@ Solid arrows carry the request, and dotted arrows carry the response. Each label
 %%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
 flowchart TD
   User(["User"])
-  App["application"]
+  App["Application"]
   Cache["Cache"]
-  Conn["connector"]
+  Conn["Connector"]
   Origin[["origin"]]
   IP["Image Processor"]
   User -->|"1. image request"| App
@@ -44,58 +43,45 @@ flowchart TD
 
 ### Dataflow
 
-1. A user requests an image through the domain associated with the application.
-2. Rules Engine's **Request Phase** processes the request. The **Optimize Images** behavior enables Image Processor, and a **Set Cache Policy** behavior applies the cache setting configured for image files.
-3. Cache determines whether a key already exists for the derived object. On a match, Azion delivers the cached object directly, and Image Processor does not run: an image served from cache without processing is not counted against the Images meter.
-4. On a miss, the source image is read from the origin, Image Processor applies the requested transformation, and any configured [Functions](/en/documentation/platform/functions/) run. Azion caches the result and adds a cache key to the `X-Cache-Key` response header.
-5. The object returns to the application layer, where Rules Engine's **Response Phase** enforces any policies configured for objects returned from the origin.
-6. Azion delivers the content to the user.
+1. A user requests an image, such as `/images/shirt.jpg?ims=fit-in/400x400`, from a domain of a [Workload](/en/documentation/platform/workloads/). That Workload's deployment sets the Application, which receives the request.
+2. A Request Phase rule of the Application matches the image paths and carries two behaviors. _Optimize Images_ applies Image Processor to the request. _Set Cache Policy_ applies the cache setting that holds the variants Image Processor builds, the derived images.
+3. Cache looks for the derived image under a cache key that carries the `ims` value. A valid copy answers the request, and Image Processor does not run.
+4. On a miss, the Connector fetches the source image, the original file on the origin. Image Processor applies the `ims` value to it without changing it, and Cache stores the derived image that results.
+5. The derived image returns to the Application, which runs its Response Phase rules on it.
+6. The Application delivers the derived image to the user.
 
----
+The origin answers only on a miss. Once Cache holds a variant, a repeated request reaches neither the origin nor Image Processor.
+
+The cache can remove a little-used copy before its maximum age ends, and the next request for that image reaches the origin again. So the availability and the egress of the origin stay in the data flow, for every variant the cache does not hold.
 
 ## Components
 
-- [Applications](/en/documentation/platform/applications/) holds the delivery and cache configuration for a request, and is the platform resource that Image Processor, Cache, and Rules Engine belong to as modules.
-- Rules Engine evaluates the request against configured criteria and applies behaviors by phase. On this path, the **Optimize Images** behavior enables Image Processor, and a **Set Cache Policy** behavior applies the cache setting for image files.
-- Image Processor reads the `ims` query string on a request and returns a derived image built from the source file on the origin, without modifying the source or storing the derived image as a separate asset.
-- [Cache](/en/documentation/platform/applications/cache/) stores the derived image after the first request, indexed by a key that includes the `ims` query string, so a later matching request skips Image Processor and the origin.
-- [Workloads](/en/documentation/platform/workloads/) registers the domain that receives the request and routes it to the application.
-
----
+- **Application**: holds the image routes, a Request Phase rule that matches the image paths and carries _Optimize Images_ and _Set Cache Policy_. A request that no such rule matches receives the source image unprocessed, even when its URL carries `ims`.
+- **Image Processor**: builds the derived image from the source image, as the `ims` parameter of the URL describes it. That parameter asks for a resize, a crop, a filter, or a format, and [URL parameters](/en/documentation/platform/applications/image-processor/url-parameters/) lists each operation. Even with no `ims`, it can convert the image to a format the browser accepts, such as WEBP. It returns the result without saving it as an asset of the account. It is off in a new Application, and each Application turns it on separately, in its `modules.image_processor.enabled` field in the API.
+- **Connector**: holds the address of your origin. A rule with _Set Connector_ sets it for the requests of the Application, so the source image of every miss reaches the origin through it.
+- **Cache**: stores each derived image under its own cache key, because the [cache setting](/en/documentation/platform/applications/cache/cache-settings/) lists `ims` in the allowlist of `cache_vary_by_querystring`. That field needs [Application Accelerator](/en/documentation/platform/applications/application-accelerator/) on the Application. Every distinct `ims` value, in each delivered format, is a separate copy, so a small set of sizes keeps the copies and the processing few.
+- **Real-Time Metrics**: charts the bytes Image Processor saved on the images it processed. It also charts the share of requests that the data center answered from its cache, without asking the origin.
 
 ## Implementation
 
-- [Optimize images for websites and mobile apps](/en/documentation/use-cases/improve-performance-and-reliability/optimize-images-for-websites-and-mobile-apps/) - builds this design end to end, with the cache setting for image variants, the image rule, and the image URLs in your pages.
-- [Applications quickstart](/en/documentation/platform/applications/quickstart/) - create the application that Rules Engine and Image Processor operate on, using [Azion Console](https://console.azion.com/), Azion API, or [Azion CLI](/en/documentation/devtools/cli/).
-- [Image Optimization template](/en/documentation/guides/application-development/frameworks/image-optimization-template/) - deploy an application preconfigured with Image Processor enabled.
-
-<DocButton
-  label="Deploy the Image Optimization template"
-  href="https://console.azion.com/create/azion/image--optimization"
-  icon="ai ai-azion"
-  target="_blank"
-  size="medium"
-/>
-
-- [Configure a domain](/en/documentation/guides/platform/migration/configure-a-domain/) - register the domain that receives requests for the application.
-- [Migrate your nameservers to Azion](/en/documentation/guides/platform/migration/migrate-ns-to-azion/) - point the domain at Azion so the requests reach the application.
-- [Configure cache policies](/en/documentation/guides/application-performance/cache-and-purge/cache-settings/) - create a cache setting for image files, with a long TTL.
-- [Cache Settings](/en/documentation/platform/applications/cache/cache-settings/) - the field reference for the TTL ceiling a cache setting accepts.
-- [Create request and response rules](/en/documentation/guides/application-development/getting-started/rules-engine/) - add a rule that applies the **Optimize Images** behavior and a **Set Cache Policy** behavior to image requests.
-- [Image Processor URL parameters](/en/documentation/platform/applications/image-processor/url-parameters/) - the `ims` query string syntax that requests a transformation.
-- [Real-Time Metrics](/en/documentation/platform/real-time-metrics/) - track image traffic and bandwidth savings after deployment.
-
----
+- [Optimize images for websites and mobile apps](/en/documentation/use-cases/improve-performance-and-reliability/optimize-images-for-websites-and-mobile-apps/) - builds this design end to end: the cache setting for image variants, the image rule, and the image URLs in your pages.
+- [Configure Image Processor on an application](/en/documentation/guides/application-performance/delivery-optimization/process-images/) - creates the cache setting that varies on `ims` with a long TTL, and the rule that applies it with _Optimize Images_.
+- [Configure Advanced Cache Key for an application](/en/documentation/guides/application-performance/cache-and-purge/advanced-cache-key/) - varies a cached object by a query string argument, such as `ims`, and applies the cache setting with a rule.
+- [Image Processor quickstart](/en/documentation/platform/applications/image-processor/quickstart/) - turns Image Processor on in an Application and requests a first derived image.
+- [Applications quickstart](/en/documentation/platform/applications/quickstart/) - creates the Application, the Connector to your origin, the rule that sends every request to it, and the Workload, in [Azion Console](https://console.azion.com/), the API, or [Azion CLI](/en/documentation/devtools/cli/).
+- [Deploy the Image Optimization template](/en/documentation/guides/application-development/frameworks/image-optimization-template/) - deploys, from Azion Console, an Application whose rules cache images by file extension.
+- [Add a custom domain to a workload](/en/documentation/guides/platform/migration/configure-a-domain/) - lists your domain on the Workload that receives the image requests.
+- [Migrate nameservers to Azion](/en/documentation/guides/platform/migration/migrate-ns-to-azion/) - moves the DNS of your domain to Edge DNS and points its hostnames at the Workload.
+- [Configure cache policies for an application](/en/documentation/guides/application-performance/cache-and-purge/cache-settings/) - sets how long an object, such as a derived image, stays cached.
+- [Query usage data from Image Processor](/en/documentation/guides/platform/observability/query-image-processor-usage-data-with-graphql/) - queries how many images the account processed.
 
 ## Related resources
 
 <FrameBox>
 <ItemList>
-  <DocItem title="Image Processor quickstart" href="/en/documentation/platform/applications/image-processor/quickstart/">Turn on Image Processor and process the first image.</DocItem>
-  <DocItem title="Image delivery" href="/en/documentation/platform/applications/image-processor/image-delivery/">The mechanism behind a transformation, in detail.</DocItem>
-  <DocItem title="Image Processor settings" href="/en/documentation/platform/applications/image-processor/settings/">The field names, types, and defaults behind every setting on this path.</DocItem>
-  <DocItem title="Limits" href="/en/documentation/platform/applications/limits/#image-processor">The size and dimension limits a derived image respects.</DocItem>
-  <DocItem title="Applications best practices" href="/en/documentation/platform/applications/best-practices/#image-processor">Recommended cache and rule configurations for image delivery.</DocItem>
-  <DocItem title="Configure Image Processor" href="/en/documentation/guides/application-performance/delivery-optimization/process-images/">The steps that configure Image Processor and its cache policy.</DocItem>
+  <DocItem title="Image delivery" href="/en/documentation/platform/applications/image-processor/image-delivery/">How the delivered format is chosen, how the cache keeps one entry per transformation, and where Image Processor stops.</DocItem>
+  <DocItem title="Image Processor settings" href="/en/documentation/platform/applications/image-processor/settings/">The switch, the rule behaviors, the response headers, and the usage data.</DocItem>
+  <DocItem title="Applications limits" href="/en/documentation/platform/applications/limits/#image-processor">The size, width, and height that one image can take.</DocItem>
+  <DocItem title="Applications best practices" href="/en/documentation/platform/applications/best-practices/#image-processor">The quality, the resize, and the cache setting that keep a transformation cheap.</DocItem>
 </ItemList>
 </FrameBox>
