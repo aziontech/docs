@@ -1,0 +1,83 @@
+---
+title: Agente com tool calling sobre LLMs de terceiros
+description: >-
+  Execute o loop de um agente em uma Function na Azion: um modelo de terceiros
+  escolhe as ferramentas a cada etapa, e o estado fica no KV Store entre requisições.
+meta_tags: 'arquitetura de referência, agente de IA, tool calling, loop de agente, LLM de terceiros, OpenAI, Anthropic, LangGraph, KV Store, SQL Database, functions'
+namespace: docs_arch_tool_calling_agent_third_party_llm
+permalink: /documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/agente-com-tool-calling-sobre-llms-de-terceiros/
+---
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Este design atende equipes comprometidas com um provedor de modelos, como OpenAI ou Anthropic, muitas vezes com um framework de agentes como o LangGraph. Uma [Function](/pt-br/documentacao/plataforma/functions/) executa o loop do agente e chama a API do provedor a cada etapa. Ela executa as ferramentas que o modelo pede sobre APIs internas e ferramentas SaaS. [KV Store](/pt-br/documentacao/plataforma/kv-store/) guarda o estado de uma tarefa entre requisições, e [SQL Database](/pt-br/documentacao/plataforma/sql-database/) guarda o histórico de cada tarefa.
+
+O design implementa o caso de uso [Criar agentes de IA](/pt-br/documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/criar-agentes-de-ia/), que o monta de ponta a ponta.
+
+## Diagrama de arquitetura
+
+As setas contínuas levam a requisição, e as setas pontilhadas levam a resposta. Cada rótulo começa pelo número da etapa do fluxo de dados a que pertence.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Cliente"])
+  App["Application"]
+  Fn["Function: loop do agente"]
+  KV[("KV Store")]
+  LLM[["provedor de LLM de terceiros"]]
+  Tools[["APIs internas e ferramentas SaaS"]]
+  DB[("SQL Database")]
+  Client -->|"1. tarefa"| App
+  App -->|"1. Run Function"| Fn
+  Fn -->|"2. leitura, 5. gravação do estado"| KV
+  Fn -->|"3. mensagens, ferramentas"| LLM
+  Fn -->|"4. tool call"| Tools
+  Fn -->|"5. evento da tarefa"| DB
+  KV -.->|"2. estado"| Fn
+  LLM -.->|"3. tool call ou resposta"| Fn
+  Tools -.->|"4. resultado"| Fn
+  Fn -.->|"6. resposta ou status"| App
+  App -.->|"6. resposta ou status"| Client
+```
+
+### Fluxo de dados
+
+1. Um cliente envia uma tarefa para a API do agente, no domínio de um [Workload](/pt-br/documentacao/plataforma/workloads/) cujo deployment define a [Application](/pt-br/documentacao/plataforma/applications/). Uma regra da Application executa a [Function Instance](/pt-br/documentacao/plataforma/applications/functions-instances/) do agente com _Run Function_.
+2. Quando a tarefa começou em uma requisição anterior, a Function lê o estado da tarefa no KV Store, pela key da tarefa.
+3. A Function envia as mensagens da tarefa e as definições das ferramentas à API do provedor com `fetch()`, com a chave do provedor. O modelo responde com uma tool call ou com a resposta final.
+4. Para cada tool call, a Function chama a API interna ou a ferramenta SaaS com `fetch()`. Ela envia o resultado ao provedor como a próxima mensagem. As etapas 3 e 4 se repetem uma vez por etapa da tarefa.
+5. Uma tarefa pode continuar em uma requisição posterior, como quando espera uma pessoa aprovar uma ação. A Function então grava o estado da tarefa no KV Store. A Function também registra cada evento da tarefa no SQL Database.
+6. A Function retorna a resposta, ou o status da tarefa, à Application, que a entrega ao cliente. Quando uma chamada ao provedor falha, a Function passa a tarefa a um segundo provedor, se o design tiver um, ou encerra a tarefa.
+
+O provedor está em todas as etapas: a latência dele se soma a cada etapa, e uma falha pode encerrar a tarefa em qualquer uma. A chave do provedor, o prazo de cada chamada e o fallback para um segundo provedor são decisões no código da Function. Apenas as chamadas ao provedor e as chamadas a ferramentas fora da Azion saem da Azion. O estado e o histórico de cada tarefa ficam no KV Store e no SQL Database.
+
+## Componentes
+
+- **Functions**: executa o loop do agente e as ferramentas, em JavaScript no Azion Runtime. Cada chamada ao provedor e cada chamada de ferramenta é uma chamada `fetch()`. Functions limita as chamadas de saída e o tempo de relógio de uma invocação, então esses limites restringem as etapas de uma requisição. Para os valores, consulte [Limites de Functions](/pt-br/documentacao/plataforma/functions/limites/).
+- **provedor de LLM de terceiros** (integração): raciocina a cada etapa e escolhe as ferramentas, como um modelo da OpenAI ou da Anthropic. A Azion não o opera, então a disponibilidade, os rate limits e a cobrança dele ficam com o provedor. A Function lê a chave do provedor de uma [variável de ambiente](/pt-br/documentacao/plataforma/functions/environment-variables/), então o código não carrega nenhuma chave.
+- **LangGraph** (integração): o framework de agentes, uma opção de design. A Function executa o grafo do LangGraph no lugar de um loop escrito à mão.
+- **KV Store**: guarda o estado de uma tarefa entre requisições, sob uma key por tarefa. Uma gravação fica visível na hora onde chega e converge nos outros lugares em até 60 segundos, ou no `cacheTtl` que uma leitura define. Até lá, uma tarefa retomada em outro lugar pode ler o estado que a gravação substituiu. Uma expiração na key descarta uma tarefa que ninguém retoma, e o acesso ao KV Store é solicitado por um ticket de suporte.
+- **SQL Database**: guarda o histórico das tarefas, uma linha por evento, então as tarefas concluídas, as etapas e as aprovações são contadas com SQL. Uma Function grava linhas pelo `Azion.Sql` ou pela API da Azion. Ela lê por uma réplica de leitura, onde uma gravação recente pode levar um minuto ou mais para aparecer.
+- **APIs internas e ferramentas SaaS** (integração): os serviços sobre os quais as ferramentas agem. Cada ferramenta é uma chamada `fetch()` da Function, com credenciais que a Function lê de variáveis de ambiente.
+- **Application**: serve a API do agente no domínio do Workload. As regras dela executam a Function nos caminhos do agente com _Run Function_. Esse behavior exige Functions ativado na Application, e uma Application nova tem Functions ativado.
+
+## Implementação
+
+- [Criar agentes de IA](/pt-br/documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/criar-agentes-de-ia/) - monta este design de ponta a ponta, com uma aprovação pausada no KV Store e cada tarefa registrada no SQL Database.
+- [Pause um agente para aprovação com KV Store](/pt-br/documentacao/guias/ai/agentes-e-rag/pausar-um-agente-para-aprovacao-com-kv-store/) - guarda uma tarefa no KV Store antes de uma ação que uma pessoa aprova e a retoma com a decisão.
+- [Grave linhas no SQL Database a partir de uma function](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/dados/gravar-linhas-no-sql-database-a-partir-de-uma-function/) - envia as instruções de escrita do histórico pela API da Azion e confere o resultado de cada instrução.
+- [Execute uma função em um caminho e reverta-o](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/executar-uma-funcao-em-um-caminho-e-reverter/) - cria a regra que executa a Function do agente no caminho dela e a desativa para reverter.
+- [Implante o LangGraph AI Agent Boilerplate](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/frameworks/langgraph-ai-agent-boilerplate/) - implanta um backend construído com LangGraph que executa um agente com uma chave da OpenAI, a opção de framework deste design.
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Assistente com recuperação aumentada sobre LLMs de terceiros" href="/pt-br/documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/ai-agent-third-party-llm/">O outro design com um provedor de terceiros, que responde a partir de documentos recuperados em vez de executar ferramentas.</DocItem>
+  <DocItem title="Como o KV Store funciona" href="/pt-br/documentacao/plataforma/kv-store/como-funciona/">A janela de convergência pela qual uma tarefa retomada em uma requisição posterior lê o estado.</DocItem>
+  <DocItem title="fetch" href="/pt-br/documentacao/devtools/runtime/api-reference/fetch/">Quanto tempo uma chamada ao provedor ou a uma ferramenta pode esperar, e os erros com que uma chamada que falha é rejeitada.</DocItem>
+  <DocItem title="Modelos de AI" href="/pt-br/documentacao/plataforma/ai-inference/modelos/">Os modelos do AI Inference cuja capacidade Tool calling é Yes, para um agente que mantém o modelo na Azion.</DocItem>
+</ItemList>
+</FrameBox>
