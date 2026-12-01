@@ -1,9 +1,9 @@
 ---
-title: Retrieval-augmented assistant on platform-hosted models
+title: Assistente com recuperação aumentada sobre modelos hospedados na plataforma
 description: >-
-  Execute um assistente com recuperação aumentada na Azion, com uma Function que
-  recupera trechos do SQL Database e chama modelos do AI Inference.
-meta_tags: 'arquitetura de referência, assistente com recuperação aumentada, RAG, copilot, busca vetorial, SQL Database, AI Inference'
+  Responda perguntas a partir dos seus próprios documentos na Azion, com trechos
+  e vetores no SQL Database e os dois modelos no AI Inference.
+meta_tags: 'arquitetura de referência, assistente com recuperação aumentada, RAG, copilot, busca vetorial, embeddings, SQL Database, AI Inference, Azion.AI.run, Object Storage, functions'
 namespace: docs_arch_AI_agent_copilot
 permalink: /documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/agente-ai-assistente-copilot/
 ---
@@ -12,11 +12,9 @@ import FrameBox from '@aziontech/webkit/frame-box'
 import ItemList from '@aziontech/webkit/item-list'
 import DocItem from '@aziontech/webkit/doc-item'
 
-Um copilot é um assistente que fica dentro de um produto e responde perguntas sobre ele em linguagem comum. Ele conduz o usuário por uma tarefa complexa em vez de devolver uma lista de resultados de busca. Esta arquitetura constrói um copilot com retrieval-augmented generation (RAG): ela recupera os trechos que correspondem a uma pergunta, e um modelo responde a partir deles. Use-a quando as respostas estão nos seus próprios documentos e dados, e não no conjunto de treinamento de um modelo. O design implementa o caso de uso [Criar e executar assistentes de IA para suporte ao cliente](/pt-br/documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/criar-e-executar-assistentes-de-ia-para-suporte-ao-cliente/).
+Este design atende equipes que executam o assistente inteiro na Azion, com respostas tiradas dos próprios documentos delas. Uma [Function](/pt-br/documentacao/plataforma/functions/) de ingestão divide os documentos do [Object Storage](/pt-br/documentacao/plataforma/object-storage/) em trechos e gera o embedding de cada um com um modelo do [AI Inference](/pt-br/documentacao/plataforma/ai-inference/). Ela guarda os trechos e os embeddings deles no [SQL Database](/pt-br/documentacao/plataforma/sql-database/), onde [Vector Search](/pt-br/documentacao/plataforma/sql-database/vector-search/) os ordena pela proximidade com uma pergunta. Uma Function do assistente gera o embedding de cada pergunta, recupera os trechos mais próximos e pede a resposta a um modelo de chat do AI Inference.
 
-O assistente faz uma única passagem por pergunta. Ele gera o embedding da pergunta, recupera os trechos mais próximos e chama o modelo de chat uma vez, então toda resposta usa as mesmas três chamadas. Ele não executa um loop de agente, em que um modelo escolhe ferramentas e decide quando parar. Para conhecer esse design, consulte [Criar agentes de IA](/pt-br/documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/criar-agentes-de-ia/).
-
----
+O design implementa o caso de uso [Criar e executar assistentes de IA para suporte ao cliente](/pt-br/documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/criar-e-executar-assistentes-de-ia-para-suporte-ao-cliente/), e essa página o monta de ponta a ponta.
 
 ## Diagrama de arquitetura
 
@@ -45,47 +43,46 @@ flowchart TD
 
 ### Fluxo de dados
 
-1. Um usuário envia uma pergunta à Application que hospeda o copilot, e o data center mais próximo ao usuário recebe a requisição.
-2. A Application executa as regras dela, e uma regra executa a Function do assistente com o behavior _Run Function_.
-3. A Function envia a pergunta ao modelo de embedding do AI Inference, que retorna o vetor da pergunta.
-4. A Function pede ao índice vetorial no SQL Database os trechos mais próximos desse vetor, e o banco de dados os retorna.
-5. A Function envia os trechos, os turnos anteriores da conversa e a pergunta ao modelo de chat do AI Inference. O modelo retorna uma resposta escrita a partir dos trechos.
-6. A Function retorna a resposta e as fontes dela à Application, que as entrega ao usuário.
+1. Um usuário envia uma pergunta à API do assistente, no domínio de um [Workload](/pt-br/documentacao/plataforma/workloads/) cujo deployment define a [Application](/pt-br/documentacao/plataforma/applications/). O data center mais próximo ao usuário recebe a requisição.
+2. A regra que corresponde ao caminho da pergunta executa a [Function Instance](/pt-br/documentacao/plataforma/applications/functions-instances/) do assistente com o behavior _Run Function_.
+3. A Function envia a pergunta ao modelo de embedding com `Azion.AI.run`, na largura dos vetores guardados. O modelo retorna o vetor da pergunta.
+4. A Function pede ao índice vetorial os trechos mais próximos desse vetor com `vector_top_k`. SQL Database os retorna de uma réplica de leitura.
+5. A Function envia ao modelo de chat os trechos, as mensagens anteriores que o cliente enviou com a pergunta e a própria pergunta. O modelo escreve a resposta a partir desses trechos.
+6. A Function retorna a resposta com as fontes dela, o documento de cada trecho, e a Application entrega as duas ao usuário.
 
-A Function lê o banco de dados uma vez e chama cada modelo uma vez por pergunta, em uma ordem fixada no código dela. Nenhuma etapa depende de uma decisão do modelo. Uma chamada ao modelo que falha termina dentro da Function, então o fluxo de falha fica dentro da Azion.
+Cada pergunta faz as mesmas três chamadas, na ordem fixada no código da Function: o modelo de embedding, o índice vetorial e o modelo de chat. Nenhuma etapa depende de uma escolha do modelo. No caso de uso [Criar agentes de IA](/pt-br/documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/criar-agentes-de-ia/), em vez disso, um modelo escolhe ferramentas e decide quando parar. Os dois modelos executam no AI Inference, então o fluxo da requisição e as falhas dele ficam dentro da Azion.
 
----
+O fluxo de ingestão roda separado das perguntas: antes da primeira e de novo sempre que um documento muda. A Function de ingestão lê um documento do Object Storage pela key dele e o divide em trechos. Ela gera os embeddings de todos eles em uma única chamada ao mesmo modelo de embedding. Depois, ela substitui no SQL Database as linhas desse documento pelos trechos novos e pelos vetores deles.
 
 ## Componentes
 
-- [Applications](/pt-br/documentacao/plataforma/applications/): constrói e hospeda a Application que responde à requisição do usuário a partir da infraestrutura distribuída da Azion. As regras que você configura aqui executam antes da Function, então uma requisição pode ser autenticada ou rejeitada antes de alcançar o seu código.
-- [Functions](/pt-br/documentacao/plataforma/functions/): executa a Function do assistente na infraestrutura distribuída da Azion. A Function gera o embedding da pergunta, recupera os trechos, monta o prompt e chama o modelo de chat. Uma única execução contém a passagem inteira, então a recuperação e a geração ficam no mesmo lugar.
-- [AI Inference](/pt-br/documentacao/plataforma/ai-inference/): executa o modelo de embedding que transforma a pergunta em um vetor e o modelo de chat que escreve a resposta. A Function alcança os dois com `Azion.AI.run`, então o código dela não nomeia nenhum host e não guarda nenhuma credencial de modelo.
-- [SQL Database](/pt-br/documentacao/plataforma/sql-database/): uma solução SQL projetada para aplicações serverless. Ela contém a base de conhecimento que a Function lê. É isso que mantém as respostas presas aos seus próprios dados, e não ao que o modelo aprendeu no treinamento.
-- [Vector Search](/pt-br/documentacao/plataforma/sql-database/vector-search/): permite implementar mecanismos de busca semântica sobre os registros do SQL Database. Aqui, uma pergunta e um trecho correspondem quando significam a mesma coisa, então a Function recupera contexto que uma consulta por palavra-chave não encontraria.
-- **Infraestrutura distribuída da Azion**: a arquitetura altamente distribuída em que todas as partes acima executam. Esta arquitetura não tem região a escolher. O data center mais próximo ao usuário responde à requisição, e você não o seleciona.
+- **Functions**: executa a ingestão e a recuperação, como duas Functions no [Azion Runtime](/pt-br/documentacao/devtools/runtime/), cada uma executada por uma regra no próprio caminho. A Function do assistente gera o embedding da pergunta, recupera os trechos, monta o prompt e chama o modelo de chat. Ela não guarda nada entre requisições: o cliente envia as mensagens anteriores da conversa com cada pergunta. O caso de uso mantém as seis últimas, então o prompt para de crescer com a conversa.
+- **AI Inference**: executa o modelo de embedding, que transforma cada trecho e cada pergunta em um vetor, e o modelo de chat, que escreve a resposta. Uma Function chama os dois com `Azion.AI.run`, que recebe um id de modelo e um corpo de requisição, sem host e sem credencial. O caso de uso gera os embeddings com `Qwen/Qwen3-Embedding-4B` e responde com `Qwen/Qwen3-30B-A3B-Instruct-2507-FP8`.
+- **SQL Database**: guarda os trechos, o documento de onde cada um veio e os vetores deles, em uma única tabela. A Function do assistente lê a tabela pelo `Azion.Sql`, de uma réplica de leitura. Um trecho gravado há pouco pode levar um minuto ou mais para chegar a essa réplica, e nenhuma duração é garantida. A Function de ingestão grava pela API da Azion, com um personal token que ela lê de uma variável de ambiente.
+- **Vector Search** (feature): a feature do SQL Database que ordena os trechos pela proximidade entre cada vetor guardado e o vetor da pergunta. Uma consulta só alcança o índice vetorial por `vector_top_k`, então o assistente lê um número fixo de trechos, por maior que a tabela fique. A coluna vetorial declara a largura do modelo de embedding, como `F32_BLOB(1024)` para 1.024 dimensões, e o índice recusa um vetor de outra largura. Por isso, trocar o modelo de embedding ou a largura exige uma nova declaração de coluna e uma ingestão completa de novo.
+- **Object Storage**: guarda os documentos de origem, a única cópia da qual os trechos derivam. A Function de ingestão lê um documento pela key dele, pela [Object Storage API](/pt-br/documentacao/devtools/runtime/api-reference/storage/) do Azion Runtime, sem token. No caso de uso, o bucket tem `workloads_access` definido como `read_only` e guarda arquivos de texto UTF-8 ou Markdown.
+- **Application**: serve a API do assistente e o front-end dele no domínio do Workload. As regras dela executam a Function de ingestão e a Function do assistente, cada uma no próprio caminho, e executam antes delas. O caminho de ingestão grava no banco de dados, então a Function de ingestão recusa uma requisição sem o segredo dela.
 
----
+:::note[nota]
+Nos planos Hobby e Pro, AI Inference está disponível sob solicitação, sujeito a aprovação, conforme [Limites do AI Inference](/pt-br/documentacao/plataforma/ai-inference/limites/). SQL Database está em Preview e não vem habilitado por padrão, então solicite acesso pelo [Technical Support](/pt-br/documentacao/suporte/) antes de criar o banco de dados.
+:::
 
 ## Implementação
 
-- [Criar e executar assistentes de IA para suporte ao cliente](/pt-br/documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/criar-e-executar-assistentes-de-ia-para-suporte-ao-cliente/) - constrói este design de ponta a ponta, com a tabela de trechos, a Function de ingestão e a Function do assistente.
-- [Primeiros passos com Applications](/pt-br/documentacao/plataforma/applications/primeiros-passos/) - cria a Application que recebe a requisição.
-- [Criar um banco de dados](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/dados/gerenciar-bancos-dados-edge-sql/) - cria o SQL Database que o assistente lê.
-- [Primeiros passos com Functions](/pt-br/documentacao/plataforma/functions/primeiros-passos/) - escreve a Function que carrega a lógica do assistente.
-- [Instanciar uma função](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/primeiros-passos/instanciar-functions/) - anexa essa Function à Application.
-- [Guia do Vector Search](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/dados/edge-sql-vector-search/) - constrói as consultas semânticas que a Function executa sobre a base de conhecimento.
-
----
+- [Criar e executar assistentes de IA para suporte ao cliente](/pt-br/documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/criar-e-executar-assistentes-de-ia-para-suporte-ao-cliente/) - constrói este design de ponta a ponta, com a tabela de trechos, as duas Functions e os valores de cada uma.
+- [Responda perguntas a partir de uma tabela vetorial](/pt-br/documentacao/guias/ai/agentes-e-rag/responder-perguntas-a-partir-de-uma-tabela-vetorial/) - traz o código da Function de ingestão e da Function do assistente, as regras que as executam e as verificações do caso de uso.
+- [Gere embeddings de documentos em uma tabela vetorial com AI Inference](/pt-br/documentacao/guias/ai/agentes-e-rag/gerar-embeddings-de-documentos-em-uma-tabela-vetorial/) - cria a tabela vetorial e o índice dela, e grava nela os trechos de um documento de um bucket com os vetores deles.
+- [Grave linhas no SQL Database a partir de uma function](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/dados/gravar-linhas-no-sql-database-a-partir-de-uma-function/) - grava linhas pela API da Azion e confere o resultado de cada instrução, o padrão que a Function de ingestão segue.
+- [Crie e gerencie bancos de dados](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/dados/gerenciar-bancos-dados-edge-sql/) - cria o banco de dados que guarda os trechos.
+- [Execute uma função em uma aplicação](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/funcoes-serverless/) - cria a regra que executa uma Function no caminho dela.
 
 ## Recursos relacionados
 
 <FrameBox>
 <ItemList>
-  <DocItem title="AI Inference" href="/pt-br/documentacao/plataforma/ai-inference/">Os modelos que Azion executa, para o embedding e a resposta de que esta arquitetura depende.</DocItem>
-  <DocItem title="Invocação de modelos" href="/pt-br/documentacao/plataforma/ai-inference/invocacao-de-modelos/">O corpo da requisição que uma Function envia ao chamar um modelo.</DocItem>
-  <DocItem title="SQL Database" href="/pt-br/documentacao/plataforma/sql-database/">O armazenamento que contém a base de conhecimento e seus embeddings.</DocItem>
-  <DocItem title="Real-Time Metrics" href="/pt-br/documentacao/plataforma/real-time-metrics/">O tráfego e a performance da Application que serve o copilot.</DocItem>
-  <DocItem title="Real-Time Events" href="/pt-br/documentacao/plataforma/real-time-events/">As requisições individuais e os logs a consultar quando uma resposta volta errada.</DocItem>
+  <DocItem title="Assistente com recuperação aumentada sobre LLMs de terceiros" href="/pt-br/documentacao/casos-de-uso/construir-e-executar-workloads-de-ai/ai-agent-third-party-llm/">O design que envia cada pergunta a um provedor de terceiros, para o vetor e para a resposta dela.</DocItem>
+  <DocItem title="Vector search" href="/pt-br/documentacao/plataforma/sql-database/vector-search/">Os tipos de coluna vetorial, a função `vector_top_k` e a verificação de largura de um índice vetorial.</DocItem>
+  <DocItem title="Qwen3 Embedding 4B" href="/pt-br/documentacao/plataforma/ai-inference/qwen3-embedding-4b/">As larguras que o modelo de embedding retorna e o campo `dimensions` que escolhe uma delas.</DocItem>
+  <DocItem title="Invocação de modelos" href="/pt-br/documentacao/plataforma/ai-inference/invocacao-de-modelos/">O corpo da requisição de uma chamada de embedding e de uma chamada de chat, campo por campo.</DocItem>
 </ItemList>
 </FrameBox>

@@ -1,91 +1,88 @@
 ---
 title: Retrieval-augmented assistant over third-party LLMs
 description: >-
-  Host the assistant, its documents, and the chat state on Azion, while an
-  external provider such as OpenAI or Anthropic runs the model.
-meta_tags: 'reference architecture, retrieval-augmented assistant, RAG, AI agent, third-party LLM, OpenAI, Anthropic, LangGraph, SQL Database'
+  Retrieve passages from SQL Database in a Function on Azion, and send them with
+  each question to a third-party model provider.
+meta_tags: 'reference architecture, retrieval-augmented assistant, RAG, third-party LLM, OpenAI, Anthropic, LangGraph, SQL Database, vector search, KV Store, Object Storage'
 namespace: docs_arch_ai_agent_third_party_llm
 permalink: /documentation/use-cases/build-and-run-ai-workloads/ai-agent-third-party-llm/
 ---
-
 import FrameBox from '@aziontech/webkit/frame-box'
 import ItemList from '@aziontech/webkit/item-list'
 import DocItem from '@aziontech/webkit/doc-item'
 
-An agent answers inside a conversation, so every turn pays for the model call plus everything the agent does around it. This design puts everything around the call on Azion: the interface, the agent logic, and the chat state all run here, close to the user. The model is not one of them. It runs at a third-party provider such as OpenAI or Anthropic, and the agent reaches it over that provider's API with your key.
+This design serves teams committed to a model provider such as OpenAI or Anthropic, with an assistant that answers from their own documents. A [Function](/en/documentation/platform/functions/) retrieves the passages closest to each question from [SQL Database](/en/documentation/platform/sql-database/), and sends them with the question to the provider's API. The Function keeps the state of the conversation between turns, in SQL Database or, as a design option, in [KV Store](/en/documentation/platform/kv-store/).
 
-Use this design when the provider is already chosen. What you want near the user is the agent itself, its history, and the documents it reads. [AI Inference](/en/documentation/platform/ai-inference/) describes the design where Azion runs the model instead. The design implements the use case [Build and run customer support AI assistants](/en/documentation/use-cases/build-and-run-ai-workloads/build-and-run-customer-support-ai-assistants/).
-
----
+The design implements the use case [Build and run customer support AI assistants](/en/documentation/use-cases/build-and-run-ai-workloads/build-and-run-customer-support-ai-assistants/). That page builds the other design of the use case, with the models on [AI Inference](/en/documentation/platform/ai-inference/).
 
 ## Architecture diagram
 
-Solid arrows carry the request, and dotted arrows carry the response. Each label starts with the number of the dataflow step it belongs to.
+Solid arrows carry a question, dotted arrows carry its answer, and thick arrows carry the ingestion flow, which runs apart from any question. Each label starts with the number of the dataflow step it belongs to.
 
 ```mermaid
 %%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
 flowchart TD
-  User(["User in a browser"])
-  Frontend["frontend application"]
-  Bucket[("Object Storage")]
-  Agent["backend function running the LangGraph agent"]
-  DB[("SQL Database")]
+  Client(["Client"])
+  App["Application"]
+  Fn["Function: assistant"]
   LLM[["third-party LLM provider"]]
-  User -->|"1. request"| Frontend
-  Frontend -->|"2. read"| Bucket
-  Frontend -->|"3. API request with the user message"| Agent
-  Agent -->|"4. read, write chat state"| DB
-  Agent -->|"5. prompt over the provider API"| LLM
-  Bucket -.->|"2. static files"| Frontend
-  DB -.->|"4, 5. chat history, documents"| Agent
-  LLM -.->|"5. completion"| Agent
-  Agent -.->|"4, 5. streamed response"| Frontend
-  Frontend -.->|"2, 6. interface, response"| User
+  DB[("SQL Database")]
+  KV[("KV Store")]
+  Ingest["ingestion job"]
+  Bucket[("Object Storage")]
+  Client -->|"2. question"| App
+  App -->|"2. Run Function"| Fn
+  Fn -->|"3. question, 5. prompt"| LLM
+  Fn -->|"4. query, 6. new turn"| DB
+  Fn -->|"4, 6. turns, an option"| KV
+  LLM -.->|"3. vector, 5. answer"| Fn
+  DB -.->|"4. passages, turns"| Fn
+  KV -.->|"4. turns"| Fn
+  Fn -.->|"6. answer"| App
+  App -.->|"6. answer"| Client
+  Bucket ==>|"1. documents"| Ingest
+  Ingest ==>|"1. passages"| LLM
+  Ingest ==>|"1. passages, vectors"| DB
 ```
 
 ### Dataflow
 
-1. A request arrives at Azion.
-2. The frontend application serves the user interface, with the static files coming from Object Storage.
-3. The frontend application sends an API request to the backend function.
-4. The backend function reads and writes chat state in SQL Database for persistence and context. It then runs the LangGraph agent and streams the response to the client.
-5. The agent calls the third-party LLM, uses the data in the database to form a response, and sends it back along the same path.
-6. The frontend application displays the response to the user.
+1. Before any question, an ingestion job reads the documents from [Object Storage](/en/documentation/platform/object-storage/) and splits them into passages. It creates a vector for each passage with the provider's embedding model, and writes the passages and their vectors to SQL Database.
+2. A client sends a question to the assistant API, on the domain of a [Workload](/en/documentation/platform/workloads/) whose deployment sets the [Application](/en/documentation/platform/applications/). A rule of the Application runs the assistant's [Function Instance](/en/documentation/platform/applications/functions-instances/) with _Run Function_.
+3. The Function sends the question to the same embedding model with `fetch()` and the provider key. The provider returns the vector of the question.
+4. The Function asks the vector index for the passages nearest to that vector with `vector_top_k`, through a read replica of SQL Database. It reads the earlier turns of the conversation from SQL Database, or from KV Store in the design option.
+5. The Function sends the passages, the earlier turns, and the question to the chat model of the provider, which returns the answer.
+6. The Function writes the new turn to the conversation state, and returns the answer to the Application, which delivers it to the client. A provider call that fails ends inside the Function, which answers with an error or calls a second provider when the design has one.
 
-Every part of the design runs on Azion except the third-party LLM provider, and the prompt sent to it is the only request that leaves Azion. The function is where the design converges, because it holds the agent, owns the reads and writes of chat state, and places the model call. Object Storage stays off that path. It serves the static files the interface is built from, and the documents the agent later answers from.
-
----
+Every question crosses to the provider twice, for its vector and its answer, so the provider's latency counts twice and its failure stops the answer. The provider key, the deadline of each call, and the fallback to a second provider are decisions in the code of the Function. The documents, the passages, their vectors, and the conversation state are stored on Azion. Each passage still travels to the provider, for its vector and in every prompt that uses it.
 
 ## Components
 
-- [Applications](/en/documentation/platform/applications/): hosts the AI agent on Azion. It is the address the browser talks to, and it routes the interface and the API request to the right place behind one domain.
-- [Functions](/en/documentation/platform/functions/): contains the AI agent logic. Your code runs nowhere else in the design, so the LangGraph graph, the provider call, and the response stream all sit in one execution.
-- [Object Storage](/en/documentation/platform/object-storage/): stores the data the agent uses to answer questions, and the static files the interface loads. Neither one is fetched from a server you keep running.
-- [SQL Database](/en/documentation/platform/sql-database/): stores chat state and documents. It is what makes a turn contextual, because the agent reads the earlier messages and the matching documents from here before it writes a prompt.
-- **Third-party LLM**: the external service that runs the model, such as OpenAI or Anthropic. It is the one part Azion does not operate, so its availability, its rate limits, and its billing stay with the provider.
+- **Functions**: retrieves the passages and calls the provider, in JavaScript on Azion Runtime. Each provider call is a `fetch()` call, whose wait to connect and to receive the headers has a limit, per [fetch](/en/documentation/devtools/runtime/api-reference/fetch/#limits). The Function reads the provider key from an [environment variable](/en/documentation/platform/functions/environment-variables/), so the code carries no key.
+- **third-party LLM provider** (integration): creates the vectors and generates the answer, with the models of a provider such as OpenAI or Anthropic. The LangGraph AI Agent Boilerplate uses `text-embedding-3-small` for the vectors and `gpt-4o` for the answers by default. Azion does not operate it, so its availability, its rate limits, and its billing stay with the provider.
+- **SQL Database**: holds the passages with their vectors, and the conversation when the design keeps it there. A Function reads through a read replica, where a turn written a moment earlier can take a minute or more to appear. The LangGraph AI Agent Boilerplate keeps the conversation in a `messages` table, for 14 days by default.
+- **Vector Search** (Feature): the Feature of SQL Database that ranks rows by the distance between a stored vector and the vector of the question. A query reaches the vector index only through `vector_top_k`. The vector column declares the dimension count of the embedding model, such as `F32_BLOB(1536)` for `text-embedding-3-small`. A change of embedding model therefore needs a new database with a column for that model, filled with new vectors.
+- **Object Storage**: holds the source documents that the ingestion job reads. A Function reads a bucket through the [Object Storage API](/en/documentation/devtools/runtime/api-reference/storage/) of Azion Runtime, with no token. The LangGraph AI Agent Boilerplate loads its documents from a folder of its repository instead.
+- **KV Store**: a design option for the conversation state, under one key per conversation. A write is visible at once where it lands, and it converges everywhere else within 60 seconds, or within the `cacheTtl` that a read sets. A write to SQL Database can instead take a minute or more to reach a read replica. Access to KV Store is requested through a support ticket.
+- **Application**: serves the assistant API on the domain of the Workload. Its rule runs the Function on the path of the API with _Run Function_.
 
 :::note
-A deployment of this design uses [Application Accelerator](/en/documentation/platform/applications/application-accelerator/), [Functions](/en/documentation/platform/functions/), and [SQL Database](/en/documentation/platform/sql-database/), and may generate usage-related costs. Check the [pricing page](/en/documentation/fundamentals/pricing/) for more information.
+The LangGraph AI Agent Boilerplate uses [Application Accelerator](/en/documentation/platform/applications/application-accelerator/), Functions, and SQL Database, and their usage can generate costs. For the rates, refer to [Pricing](/en/documentation/fundamentals/pricing/).
 :::
-
----
 
 ## Implementation
 
-- [Build and run customer support AI assistants](/en/documentation/use-cases/build-and-run-ai-workloads/build-and-run-customer-support-ai-assistants/) - builds the same assistant with the model on AI Inference, and compares it with this design.
-- [Deploy the LangGraph AI Agent Boilerplate](/en/documentation/guides/application-development/frameworks/langgraph-ai-agent-boilerplate/) - creates the frontend, the function, and the database this page describes, and carries the document loader that fills them.
-- [Azion GitHub App](/en/documentation/guides/application-development/automation/azion-github-app/) - connects the repository that deployment pushes to, which the guide requires before it starts.
-
----
+- [Deploy the LangGraph AI Agent Boilerplate](/en/documentation/guides/application-development/frameworks/langgraph-ai-agent-boilerplate/) - creates the `vectors` and `messages` tables, a LangGraph backend that calls OpenAI, and a Vue frontend, then loads your documents from the repository.
+- [Build a semantic search with vector embeddings](/en/documentation/guides/application-development/data/sql-database-vector-search/) - stores OpenAI embeddings in a table with a vector index, and returns the rows closest to a question from a Function.
+- [Manage the Azion GitHub App](/en/documentation/guides/application-development/automation/azion-github-app/) - connects the GitHub account where the boilerplate creates its repository, which the boilerplate requires before it deploys.
 
 ## Related resources
 
 <FrameBox>
 <ItemList>
-  <DocItem title="AI Inference" href="/en/documentation/platform/ai-inference/">The design where Azion runs the model, instead of calling a third-party provider.</DocItem>
-  <DocItem title="Vector search" href="/en/documentation/platform/sql-database/vector-search/">How SQL Database answers an embedding query, which is what document retrieval rests on.</DocItem>
-  <DocItem title="Vector search with SQL Database" href="/en/documentation/guides/application-development/data/sql-database-vector-search/">Builds and queries an embedding store directly, outside a template.</DocItem>
-  <DocItem title="SQL Database" href="/en/documentation/platform/sql-database/">The store that holds the chat state and the documents.</DocItem>
-  <DocItem title="Object Storage" href="/en/documentation/platform/object-storage/">The store the static files and the agent's source documents come from.</DocItem>
+  <DocItem title="Retrieval-augmented assistant on platform-hosted models" href="/en/documentation/use-cases/build-and-run-ai-workloads/ai-agent-copilot-assistant/">The design that creates the vectors and the answers on AI Inference instead of at a provider.</DocItem>
+  <DocItem title="Tool-calling agent over third-party LLMs" href="/en/documentation/use-cases/build-and-run-ai-workloads/tool-calling-agent-over-third-party-llms/">The other design with a third-party provider, which runs tools instead of answering from documents.</DocItem>
+  <DocItem title="Vector search" href="/en/documentation/platform/sql-database/vector-search/">The vector column types, the distance functions, and the index that the retrieval rests on.</DocItem>
+  <DocItem title="How KV Store works" href="/en/documentation/platform/kv-store/how-it-works/">The convergence window of the conversation state in the design option.</DocItem>
 </ItemList>
 </FrameBox>
