@@ -1,9 +1,9 @@
 ---
 title: AI-assisted upload inspection pipeline
 description: >-
-  Inspect a PDF upload with a model in the request path, so a function on
-  Firewall blocks a malicious file before the origin receives it.
-meta_tags: 'reference architecture, upload inspection pipeline, AI Inference, autonomous security, file upload, PDF injection, firewall, WAF, security function, quarantine'
+  Send each upload to a model on AI Inference from a Function on a Firewall,
+  and deny a malicious file before the Application receives it.
+meta_tags: 'reference architecture, upload inspection pipeline, AI Inference, Azion.AI.run, file upload, PDF, firewall function, network shield, network list, data stream, siem, quarantine'
 namespace: ai_agent_autonomous_security
 permalink: /documentation/use-cases/secure-applications-and-networks/autonomous-security-ai-agent/
 ---
@@ -12,15 +12,11 @@ import FrameBox from '@aziontech/webkit/frame-box'
 import ItemList from '@aziontech/webkit/item-list'
 import DocItem from '@aziontech/webkit/doc-item'
 
-An upload endpoint accepts a file that nobody has read. A PDF is the hard case. The format is a container, so a valid header can sit in front of embedded code, macros, or malicious links. Rules that match on the request see none of it, because the evidence is inside the payload.
+This design serves teams that accept files from their users, such as PDFs in onboarding, claims, or support flows. A [Firewall](/en/documentation/platform/firewall/) sends each upload to a [Function](/en/documentation/platform/functions/) that reads the file and asks a model on [AI Inference](/en/documentation/platform/ai-inference/) whether it is malicious. A clean file continues to the [Application](/en/documentation/platform/applications/), and a malicious one is refused before the Application receives it.
 
-This design reads the payload before the origin does. A function running on Firewall extracts the uploaded file, calls a model through AI Inference, and applies the verdict in the same request. The model acts as a security co-processor. It reads the content of the upload in real time, and a file that fails the check never reaches the application. The design implements the use case [Screen file uploads for malicious content](/en/documentation/use-cases/secure-applications-and-networks/screen-file-uploads-for-malicious-content/).
+The Function writes a line for each flagged file and each error, and those lines stream to a SIEM through [Data Stream](/en/documentation/platform/data-stream/). The SIEM or a person then adds a flagged sender to a [Network List](/en/documentation/platform/firewall/network-shield/network-lists/) that a rule of the Firewall denies. A quarantine bucket in [Object Storage](/en/documentation/platform/object-storage/) can keep a refused file for an analyst to review.
 
-PDF inspection is one worked example of file analysis. The same shape, a function on Firewall that calls a model and acts on the answer, covers other autonomous-security scenarios. It fits wherever a decision depends on what a request carries, not on where it came from.
-
-[How AI Inference works](/en/documentation/platform/ai-inference/how-it-works/) covers a single model call. This page describes the security design built around one.
-
----
+The design implements the use case [Screen file uploads for malicious content](/en/documentation/use-cases/secure-applications-and-networks/screen-file-uploads-for-malicious-content/).
 
 ## Architecture diagram
 
@@ -55,44 +51,45 @@ flowchart TD
 
 ### Dataflow
 
-1. A user sends an HTTPS request carrying a PDF upload. The data center nearest to them answers it.
-2. Firewall processes the request. It applies DDoS Protection rules, and Web Application Firewall and Network Shield Protection rules where you configured them.
-3. Before the request reaches the origin, a Rules Engine rule on the upload route triggers the security function. The function extracts the file and builds the model call.
-4. AI Inference runs the model on the content of the file, with the prompt the function sends. The prompt asks the model to answer `true` only when the content is malicious, such as embedded scripts or known vulnerabilities. The model returns `true` or `false` to the function, and that answer is the verdict.
-5. The function applies the verdict. It blocks a malicious upload and returns a safe response, such as a generic error or an invalid-file message. A safe upload continues to the application and on to the origin.
-6. Firewall logs every request and every decision, and the Observe products carry that record.
+1. A user sends an HTTPS request that carries a PDF upload to a domain of a [Workload](/en/documentation/platform/workloads/). The data center nearest to the user receives it. The Workload's deployment sets the Firewall that inspects the request and the Application behind it.
+2. [DDoS Protection](/en/documentation/platform/workloads/ddos-protection/ddos-mitigation/) acts on the request before any rule of the Firewall runs. The Firewall then runs its rules in order, and the first rule that stops the request answers the user. A rule that uses [Network Shield](/en/documentation/platform/firewall/network-shield/) to deny the senders in a Network List answers `403`. Where a rule applies a [WAF](/en/documentation/platform/firewall/waf/) rule set in _Blocking_, a request it blocks receives `400`.
+3. A rule on the upload route runs the inspection Function through its [Function Instance](/en/documentation/platform/firewall/functions-instances/), with the _Run Function_ behavior. The Function reads the request body as text, and decodes it first when the `Content-Type` names base64. A file whose `Content-Type` starts with `image/` continues to the Application with no model call.
+4. The Function calls the model with `Azion.AI.run`, sending the content of the file and the prompt from the arguments of its Function Instance. The prompt in the use case asks the model to answer `true` only for malicious content, such as embedded scripts, and `false` otherwise. AI Inference runs the model and returns its answer to the Function in the same request, and that answer is the verdict.
+5. The Function applies the verdict. On `true`, it writes a warning line and calls the event method that its `action` argument names. `deny` answers the user with `403` and Azion's default error page, and `drop` closes the request with no answer. Any other answer lets the upload continue to the Application, which forwards it to the origin and returns the response.
+6. [Real-Time Events](/en/documentation/platform/real-time-events/) keeps a record of each request that reaches the Firewall, with its status, and a record of each line the Function writes. Data Stream sends those lines to the endpoint that the SIEM reads, and [Real-Time Metrics](/en/documentation/platform/real-time-metrics/) counts the invocations of Functions on Firewalls.
 
-The rules before the function are an ordinary firewall policy, decided from the request envelope: the source, the headers, the rate. The function is where the design stops reading the envelope and starts reading the file. Everything after it follows from one answer, so the model call is the only new dependency this design adds to the request path. A blocked upload never travels to the origin, so the origin carries none of the traffic the policy rejects.
+The rules before the Function decide from the sender's address, the route, and the attack patterns that WAF scores. The Function then has a model read the file, and that model call is the one dependency the design adds to the request path. The Function waits while the model answers, so the time the model takes adds to the response time of each upload.
 
----
+The design fails open. When the model call or the parsing throws, the Function writes an error line and lets the upload continue. A model that stops answering therefore shows as error lines, not as refused uploads.
+
+A refused upload stops at the Firewall, before the Application and the origin. A flagged sender joins the Network List only after the request, from the verdict lines.
 
 ## Components
 
-- [Firewall](/en/documentation/platform/firewall/): applies the security policy an upload passes through before any inspection runs. DDoS Protection absorbs volumetric attacks, and Web Application Firewall covers the OWASP Top 10, including upload and content-manipulation vectors. Network Shield blocks suspicious sources by IP, ASN, or geolocation. The cheap checks run first, so the model only sees requests the policy already accepted.
-- [Functions for Firewall](/en/documentation/platform/firewall/functions/): runs the function that carries the decision. It receives the request, extracts the PDF, invokes the model, and applies the outcome. The function lets the request continue, denies it, drops it without an answer, or answers with a custom response. The decision lives here rather than in the origin application, which is what keeps a rejected file outside your own infrastructure.
-- [AI Inference](/en/documentation/platform/ai-inference/): runs the model that classifies the upload. The function sends the content of the PDF with a prompt, and the model returns its verdict in the same request. The prompt comes from the function's arguments and sets what the model treats as malicious, so the policy changes without new code. The false-positive rate falls as your team tunes that prompt on the files its analysts label.
-- [Applications](/en/documentation/platform/applications/) (optional): hosts the web application that consumes the uploads and exposes the HTTP and HTTPS endpoints. It is marked optional because the inspection runs on Firewall, before the request reaches whatever serves the upload endpoint.
-- [Object Storage](/en/documentation/platform/object-storage/) (optional): holds a quarantine bucket, where a refused upload can be kept for an analyst to review instead of disappearing. The function the guide builds denies the file and writes it to no bucket.
-- [Real-Time Metrics](/en/documentation/platform/real-time-metrics/) and [Real-Time Events](/en/documentation/platform/real-time-events/): report blocks, anomalies, and upload volume, down to the individual request. A policy that decides with a model needs a record of what it decided, because a false positive is invisible from the outside. Data Stream carries the detailed logs to a SIEM, a data lake, or a fraud platform. The GraphQL API answers the correlation queries an investigation asks.
-
----
+- **Firewall**: routes each upload to the Function before the Application receives it. The deny rule on the Network List of senders sits above the rule that runs the Function, so a listed sender never reaches the model. The rule that runs the Function matches only the upload route, such as `/upload`, so every other route skips the model call. A WAF rule set in _Blocking_ that scores the upload route refuses every body larger than [131,072 bytes](/en/documentation/platform/firewall/waf/scoring-and-modes/#request-body-parsing) with `400`.
+- **Functions**: runs the inspection code as a Function whose execution environment is `firewall`, through a Function Instance on the Firewall. It receives the request, reads the PDF, calls the model with `Azion.AI.run`, and applies the outcome in the same request. The outcome is an [event method](/en/documentation/platform/firewall/functions/#event-methods): `continue`, `deny`, `drop`, or `respondWith`, which answers with a response that the code builds. The Function that the use case builds refuses with `deny` or `drop`, so a refused upload gets the fixed `403` page or no answer.
+- **AI Inference**: runs the model that classifies the content. A Function on a Firewall calls `Azion.AI.run` as a Function on an Application does, and the answer returns in the same request. The model id, from [AI models](/en/documentation/platform/ai-inference/models/), and the prompt sit in the arguments of the Function Instance, so the policy changes with no new code. A change to those arguments reaches traffic in [up to a few minutes](/en/documentation/platform/firewall/how-it-works/#propagation), with no duration guaranteed.
+- **Object Storage**: holds the quarantine bucket, where a refused upload can be kept for an analyst to review. The Function that the use case builds denies the file and writes it to no bucket.
+- **Network Shield**: holds the sender blocklist, a Network List that a deny rule reads through the _Network_ criterion. A flagged sender is then refused on every route of the Workload, `/upload` included. The Function logs the verdict and not the address, so the SIEM or a person adds the address that the verdict's request ID leads to. Each entry can carry a due date, which ends the block at the next write of the list's items.
+- **Data Stream**: sends the lines the Function writes, the _Functions_ data source, to the endpoint that the SIEM reads. The Function that the use case builds writes a warning line, `[AI] true`, for each refused upload, and an error line for each failure. Each line carries the `$request_id` of its request. A clean file adds no line.
+- **SIEM** (integration): correlates the verdicts with the request records and the team's other sources, and turns a verdict into a blocklist entry. For a playbook that writes the list, refer to [SIEM-driven firewall mitigation loop](/en/documentation/use-cases/secure-applications-and-networks/security-automation-with-edge-computing/).
 
 ## Implementation
 
-- [Screen file uploads for malicious content](/en/documentation/use-cases/secure-applications-and-networks/screen-file-uploads-for-malicious-content/) - builds this design end to end, with the inspection function, the function on the upload route, and the sender blocklist.
-- [Scan file uploads with an AI Inference firewall function](/en/documentation/guides/ai/inference/scan-uploads-with-ai-inference/) - builds the function, instantiates it on Firewall, and wires the Rules Engine rule that triggers it on the upload route.
-- [AI models](/en/documentation/platform/ai-inference/models/) - the ids the function can pass, and what each model accepts.
-- [Model invocation](/en/documentation/platform/ai-inference/model-invocation/) - the request body the function sends, and the shape the answer comes back in.
-
----
+- [Screen file uploads for malicious content](/en/documentation/use-cases/secure-applications-and-networks/screen-file-uploads-for-malicious-content/) - builds this design end to end: the sender blocklist, the inspection Function, and the stream of verdict lines.
+- [Scan file uploads with an AI Inference firewall function](/en/documentation/guides/ai/inference/scan-uploads-with-ai-inference/) - creates the inspection Function and the Firewall rule that runs it on the upload route.
+- [Block addresses until a date](/en/documentation/guides/application-security/bots-and-network/temporary-block/) - creates a dated entry in a Network List and the Firewall rule that denies it.
+- [Change the order of Firewall rules](/en/documentation/guides/application-security/bots-and-network/change-the-order-of-firewall-rules/) - moves the deny rule on the sender list above the rule that runs the inspection Function.
+- [Update a Network List from an automation](/en/documentation/guides/application-security/bots-and-network/update-network-list-from-automation/) - adds each flagged sender to the list from a SIEM playbook or a script.
+- [Debug functions with Data Stream](/en/documentation/guides/platform/observability/debugging-functions-data-stream/) - sends the lines the Function writes, with their level and request ID, to the endpoint that the SIEM reads.
 
 ## Related resources
 
 <FrameBox>
 <ItemList>
-  <DocItem title="How AI Inference works" href="/en/documentation/platform/ai-inference/how-it-works/">The invocation chain behind the model call this design places in the request path.</DocItem>
-  <DocItem title="AI Inference limits" href="/en/documentation/platform/ai-inference/limits/">The ceilings a model call runs against.</DocItem>
-  <DocItem title="Functions" href="/en/documentation/platform/functions/">The runtime the security function runs in, and what its code can do.</DocItem>
-  <DocItem title="Object Storage" href="/en/documentation/platform/object-storage/">The bucket a quarantined upload is written to, and how to read it back.</DocItem>
+  <DocItem title="How AI Inference works" href="/en/documentation/platform/ai-inference/how-it-works/">The invocation chain of a model call, and why the wait for the model counts toward the execution time of the Function.</DocItem>
+  <DocItem title="Model invocation" href="/en/documentation/platform/ai-inference/model-invocation/">The request body the Function sends to the model, and the response it reads the verdict from.</DocItem>
+  <DocItem title="AI Inference limits" href="/en/documentation/platform/ai-inference/limits/">The access each plan gives to AI Inference, and the conditions under which Azion terminates a model.</DocItem>
+  <DocItem title="List matching" href="/en/documentation/platform/firewall/network-shield/list-matching/">How a Network List matches a client address, and when a dated entry stops blocking.</DocItem>
 </ItemList>
 </FrameBox>

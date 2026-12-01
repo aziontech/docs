@@ -1,9 +1,9 @@
 ---
 title: Retrieval-augmented assistant on platform-hosted models
 description: >-
-  Run a retrieval-augmented assistant on Azion, with a Function that retrieves
-  passages from SQL Database and calls models on AI Inference.
-meta_tags: 'reference architecture, retrieval-augmented assistant, RAG, copilot, vector search, SQL Database, AI Inference'
+  Answer questions from your own documents on Azion, with passages and vectors
+  in SQL Database and both models on AI Inference.
+meta_tags: 'reference architecture, retrieval-augmented assistant, RAG, copilot, vector search, embeddings, SQL Database, AI Inference, Azion.AI.run, Object Storage, functions'
 namespace: docs_arch_AI_agent_copilot
 permalink: /documentation/use-cases/build-and-run-ai-workloads/ai-agent-copilot-assistant/
 ---
@@ -12,11 +12,9 @@ import FrameBox from '@aziontech/webkit/frame-box'
 import ItemList from '@aziontech/webkit/item-list'
 import DocItem from '@aziontech/webkit/doc-item'
 
-A copilot is an assistant that sits inside a product and answers questions about it in plain language. It guides a user through a complex task instead of returning a list of search results. This design builds one with retrieval-augmented generation (RAG): it retrieves the passages that match a question, and a model answers from them. Use it when the answers live in your own documents and data rather than in a model's training set. The design implements the use case [Build and run customer support AI assistants](/en/documentation/use-cases/build-and-run-ai-workloads/build-and-run-customer-support-ai-assistants/).
+This design serves teams that run the whole assistant on Azion, with answers drawn from their own documents. An ingestion [Function](/en/documentation/platform/functions/) splits the documents in [Object Storage](/en/documentation/platform/object-storage/) into passages and creates a vector for each one with an embedding model on [AI Inference](/en/documentation/platform/ai-inference/). It stores the passages and their vectors in [SQL Database](/en/documentation/platform/sql-database/), where [Vector Search](/en/documentation/platform/sql-database/vector-search/) ranks them by how close they are to a question. An assistant Function embeds each question, retrieves the closest passages, and asks a chat model on AI Inference to answer with them.
 
-The assistant makes one pass per question. It embeds the question, retrieves the nearest passages, and calls the chat model once, so every answer takes the same three calls. It runs no agent loop, in which a model chooses tools and decides when to stop. For that design, refer to [Build AI agents](/en/documentation/use-cases/build-and-run-ai-workloads/build-ai-agents/).
-
----
+The design implements the use case [Build and run customer support AI assistants](/en/documentation/use-cases/build-and-run-ai-workloads/build-and-run-customer-support-ai-assistants/), and that page builds it end to end.
 
 ## Architecture diagram
 
@@ -45,47 +43,46 @@ flowchart TD
 
 ### Dataflow
 
-1. A user sends a question to the Application that hosts the copilot, and the data center nearest to the user receives the request.
-2. The Application runs its rules, and a rule runs the assistant Function with the _Run Function_ behavior.
-3. The Function sends the question to the embedding model on AI Inference, which returns the question's vector.
-4. The Function asks the vector index in SQL Database for the passages nearest to that vector, and the database returns them.
-5. The Function sends the passages, the earlier turns of the conversation, and the question to the chat model on AI Inference. The model returns an answer written from the passages.
-6. The Function returns the answer and its sources to the Application, which delivers them to the user.
+1. A user sends a question to the assistant API, on the domain of a [Workload](/en/documentation/platform/workloads/) whose deployment sets the [Application](/en/documentation/platform/applications/). The data center nearest to the user receives the request.
+2. The rule that matches the path of the question runs the assistant's [Function Instance](/en/documentation/platform/applications/functions-instances/) with the _Run Function_ behavior.
+3. The Function sends the question to the embedding model with `Azion.AI.run`, at the width of the stored vectors. The model returns the vector of the question.
+4. The Function asks the vector index for the passages nearest to that vector with `vector_top_k`. SQL Database returns them from a read replica.
+5. The Function sends the passages, the earlier messages that the client sent with the question, and the question itself to the chat model. The model writes the answer from those passages.
+6. The Function returns the answer with its sources, the document behind each passage, and the Application delivers both to the user.
 
-The Function reads the database once and calls each model once per question, in an order fixed in its code. No step depends on a decision the model makes. A model call that fails ends inside the Function, so the failure flow stays inside Azion.
+Each question takes the same three calls, in an order fixed in the Function's code: the embedding model, the vector index, and the chat model. No step depends on a choice the model makes. In the use case [Build AI agents](/en/documentation/use-cases/build-and-run-ai-workloads/build-ai-agents/), a model chooses tools and decides when to stop instead. Both models run on AI Inference, so the request flow and its failures stay inside Azion.
 
----
+The ingestion flow runs apart from any question: before the first one, and again whenever a document changes. The ingestion Function reads one document from Object Storage by its key and splits it into passages. It embeds all of them in one call to the same embedding model. It then replaces the rows of that document in SQL Database with the new passages and their vectors.
 
 ## Components
 
-- [Applications](/en/documentation/platform/applications/): builds and hosts the Application that answers the user's request from Azion's distributed infrastructure. The rules you configure here run before the Function does, so a request can be authenticated or rejected before it reaches your code.
-- [Functions](/en/documentation/platform/functions/): runs the assistant Function on Azion's distributed infrastructure. The Function embeds the question, retrieves the passages, assembles the prompt, and calls the chat model. One execution holds the whole pass, so retrieval and generation sit in the same place.
-- [AI Inference](/en/documentation/platform/ai-inference/): runs the embedding model that turns the question into a vector, and the chat model that writes the answer. The Function reaches both with `Azion.AI.run`, so its code names no host and holds no model credential.
-- [SQL Database](/en/documentation/platform/sql-database/): a SQL solution designed for serverless applications. It holds the knowledge base the Function reads. That is what keeps the answers tied to your own data rather than to what the model learned in training.
-- [Vector search](/en/documentation/platform/sql-database/vector-search/): lets you implement semantic search engines over the records in SQL Database. A question and a passage match here when they mean the same thing, so the Function retrieves context that a keyword query would miss.
-- **Azion's distributed infrastructure**: the highly distributed architecture every part above runs on. The design has no region to choose. The data center nearest to the user answers the request, and you do not select it.
+- **Functions**: runs the ingestion and the retrieval, as two Functions on [Azion Runtime](/en/documentation/devtools/runtime/), each run by a rule on its own path. The assistant Function embeds the question, retrieves the passages, assembles the prompt, and calls the chat model. It stores nothing between requests: the client sends the earlier messages of the conversation with each question. The use case keeps the last six, so the prompt stops growing with the conversation.
+- **AI Inference**: runs the embedding model, which turns each passage and each question into a vector, and the chat model, which writes the answer. A Function calls both with `Azion.AI.run`, which takes a model id and a request body, with no host and no credential. The use case embeds with `Qwen/Qwen3-Embedding-4B` and answers with `Qwen/Qwen3-30B-A3B-Instruct-2507-FP8`.
+- **SQL Database**: holds the passages, the document each one came from, and their vectors, in one table. The assistant Function reads the table through `Azion.Sql`, from a read replica. A passage written a moment earlier can take a minute or more to reach that replica, and no duration is guaranteed. The ingestion Function writes through the Azion API, with a personal token that it reads from an environment variable.
+- **Vector Search** (Feature): the Feature of SQL Database that orders the passages by how close each stored vector is to the vector of the question. A query reaches the vector index only through `vector_top_k`, so the assistant reads a fixed number of passages however large the table grows. The vector column declares the width of the embedding model, such as `F32_BLOB(1024)` for 1,024 dimensions, and the index refuses a vector of another width. A change of embedding model or of width therefore needs a new column declaration and a full ingestion again.
+- **Object Storage**: holds the source documents, the single copy that the passages derive from. The ingestion Function reads a document by its key through the [Object Storage API](/en/documentation/devtools/runtime/api-reference/storage/) of Azion Runtime, with no token. In the use case, the bucket has `workloads_access` set to `read_only`, and it holds UTF-8 text or Markdown files.
+- **Application**: serves the assistant API and its front end on the domain of the Workload. Its rules run the ingestion Function and the assistant Function, each on its own path, and they run before either Function does. The ingestion path writes to the database, so the ingestion Function refuses a request without its secret.
 
----
+:::note
+On the Hobby and Pro plans, AI Inference is available upon request, subject to approval, per [AI Inference limits](/en/documentation/platform/ai-inference/limits/). SQL Database is in Preview and is not enabled by default, so request access through [Technical Support](/en/documentation/support/) before you create the database.
+:::
 
 ## Implementation
 
-- [Build and run customer support AI assistants](/en/documentation/use-cases/build-and-run-ai-workloads/build-and-run-customer-support-ai-assistants/) - builds this design end to end, with the passages table, the ingestion Function, and the assistant Function.
-- [Applications quickstart](/en/documentation/platform/applications/quickstart/) - creates the Application that receives the request.
-- [Create a database](/en/documentation/guides/application-development/data/manage-sql-database/) - creates the SQL Database the assistant reads.
-- [Functions quickstart](/en/documentation/platform/functions/quickstart/) - writes the Function that carries the assistant's logic.
-- [Instantiate functions](/en/documentation/guides/application-development/getting-started/instantiate-functions/) - attaches that Function to the Application.
-- [Vector search guide](/en/documentation/guides/application-development/data/sql-database-vector-search/) - builds the semantic queries the Function runs against the knowledge base.
-
----
+- [Build and run customer support AI assistants](/en/documentation/use-cases/build-and-run-ai-workloads/build-and-run-customer-support-ai-assistants/) - builds this design end to end, with the passages table, the two Functions, and the values each one takes.
+- [Answer questions from a vector table](/en/documentation/guides/ai/agents-and-rag/answer-questions-from-a-vector-table/) - holds the code of the ingestion Function and the assistant Function, the rules that run them, and the checks of the use case.
+- [Embed documents into a vector table with AI Inference](/en/documentation/guides/ai/agents-and-rag/embed-documents-into-a-vector-table/) - creates the vector table and its index, and embeds a document from a bucket into them.
+- [Write rows to SQL Database from a function](/en/documentation/guides/application-development/data/write-sql-database-rows-from-a-function/) - writes rows through the Azion API and checks the result of every statement, the pattern the ingestion Function follows.
+- [Create and manage databases](/en/documentation/guides/application-development/data/manage-sql-database/) - creates the database that holds the passages.
+- [Run a function on an application](/en/documentation/guides/application-development/functions-and-runtime/serverless-functions/) - creates the rule that runs a Function on its path.
 
 ## Related resources
 
 <FrameBox>
 <ItemList>
-  <DocItem title="AI Inference" href="/en/documentation/platform/ai-inference/">The models Azion runs, for the embedding and the answer this design depends on.</DocItem>
-  <DocItem title="Model invocation" href="/en/documentation/platform/ai-inference/model-invocation/">The request body a Function sends when it calls a model.</DocItem>
-  <DocItem title="SQL Database" href="/en/documentation/platform/sql-database/">The store that holds the knowledge base and its embeddings.</DocItem>
-  <DocItem title="Real-Time Metrics" href="/en/documentation/platform/real-time-metrics/">The traffic and performance of the Application that serves the copilot.</DocItem>
-  <DocItem title="Real-Time Events" href="/en/documentation/platform/real-time-events/">The individual requests and logs to read when an answer comes back wrong.</DocItem>
+  <DocItem title="Retrieval-augmented assistant over third-party LLMs" href="/en/documentation/use-cases/build-and-run-ai-workloads/ai-agent-third-party-llm/">The design that sends each question to a third-party provider, for its vector and for its answer.</DocItem>
+  <DocItem title="Vector search" href="/en/documentation/platform/sql-database/vector-search/">The vector column types, the `vector_top_k` function, and the width check of a vector index.</DocItem>
+  <DocItem title="Qwen3 Embedding 4B" href="/en/documentation/platform/ai-inference/qwen3-embedding-4b/">The widths the embedding model returns, and the `dimensions` field that selects one.</DocItem>
+  <DocItem title="Model invocation" href="/en/documentation/platform/ai-inference/model-invocation/">The request body of an embedding call and of a chat call, field by field.</DocItem>
 </ItemList>
 </FrameBox>
