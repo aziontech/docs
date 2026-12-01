@@ -375,21 +375,25 @@ describe('platform versions', () => {
 		}).groups[0].items;
 	const row = (label: string, index = 0) => rows().filter((item) => item.label === label)[index];
 
-	test('v6 is valid in the frontmatter and the trees, but not listed in the select', () => {
+	test('v6 is valid in the frontmatter and the trees, and listed in the select', () => {
 		expect(platformVersionList.safeParse(['v6']).success).toBe(true);
 		expect(navTree.safeParse({ ...tree, versions: ['v6'], counterpart: { v4: 'x' } }).success).toBe(
 			true
 		);
 		expect(VERSION_IDS).toContain('v6');
-		expect(LISTED_VERSION_IDS).not.toContain('v6');
-		expect(isListedVersion('v6')).toBe(false);
+		expect(LISTED_VERSION_IDS).toContain('v6');
+		expect(isListedVersion('v6')).toBe(true);
 		expect(isListedVersion('v4')).toBe(true);
 	});
 
 	test('a page of every listed version is unrestricted', () => {
-		expect(coversListedVersions(['v3', 'v4'])).toBe(true);
+		expect(coversListedVersions(['v3', 'v4', 'v6'])).toBe(true);
+		expect(coversListedVersions(['v3', 'v4'])).toBe(false);
 		expect(coversListedVersions(['v4'])).toBe(false);
-		expect(row('Certs').versions).toBeUndefined();
+	});
+
+	test('a page of v3 and v4 is restricted once v6 is listed, with no version tag', () => {
+		expect(row('Certs').versions).toEqual(['v4', 'v3']);
 		expect(row('Certs').ownVersions).toBeUndefined();
 	});
 

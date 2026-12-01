@@ -7,7 +7,7 @@ export const PLATFORM_VERSIONS = [
 	// agent outputs), `short` in the select and the menu's tags. Authored prose keeps "API v4".
 	// A version with `listed: false` is valid in the frontmatter and the trees, and its pages build,
 	// but the select, the menu filter, and the agent outputs leave it out until it is listed.
-	{ id: 'v6', label: 'API v6.x', short: 'v6.x', stage: 'preview', listed: false },
+	{ id: 'v6', label: 'API v6.x', short: 'v6.x', stage: 'preview' },
 	{ id: 'v4', label: 'API v4.x', short: 'v4.x', current: true },
 	{ id: 'v3', label: 'API v3.x', short: 'v3.x', stage: 'deprecated' },
 ] as const;
