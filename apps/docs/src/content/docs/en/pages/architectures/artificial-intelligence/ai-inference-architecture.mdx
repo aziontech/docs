@@ -1,9 +1,9 @@
 ---
 title: Catalog-model inference API
 description: >-
-  Serve an OpenAI-compatible inference endpoint from your own Application
-  domain, with a Function that calls the model with Azion.AI.run.
-meta_tags: 'reference architecture, catalog-model inference API, AI Inference, Azion.AI.run, functions, applications, OpenAI-compatible endpoint, inference endpoint'
+  Add an API route that calls a catalog model on AI Inference, through a
+  Function that validates each request and can cache repeated results.
+meta_tags: 'reference architecture, catalog-model inference API, AI Inference, Azion.AI.run, functions, applications, Cache API, Real-Time Metrics, OpenAI-compatible endpoint, inference endpoint'
 namespace: docs_arch_ai_inference
 permalink: /documentation/use-cases/build-and-run-ai-workloads/ai-inference-architecture/
 ---
@@ -12,11 +12,9 @@ import FrameBox from '@aziontech/webkit/frame-box'
 import ItemList from '@aziontech/webkit/item-list'
 import DocItem from '@aziontech/webkit/doc-item'
 
-A client that calls a model needs one address to post to and one response shape to read. This design puts that address on an Application you deploy: the Application is the inference endpoint, and the model runs behind it. Use it when your team already serves an HTTP API and wants inference to be one more path on it. You own the domain, and no inference server stays running. The design implements the use case [Add AI features to existing applications](/en/documentation/use-cases/build-and-run-ai-workloads/add-ai-features-to-existing-applications/).
+This design serves teams that use a model from the [AI Inference](/en/documentation/platform/ai-inference/) catalog as Azion publishes it. Your application calls an API route on Azion, where a [Function](/en/documentation/platform/functions/) validates and shapes the request, calls the model, and returns the result. When an input repeats and its output can be reused, the Function can return a result stored with [Cache](/en/documentation/platform/applications/cache/) instead of calling the model.
 
-[How AI Inference works](/en/documentation/platform/ai-inference/how-it-works/) covers the hand-offs inside a single call. This page describes the shape you deploy around them.
-
----
+The design implements the use case [Add AI features to existing applications](/en/documentation/use-cases/build-and-run-ai-workloads/add-ai-features-to-existing-applications/). For the hand-offs inside a single model call, refer to [How AI Inference works](/en/documentation/platform/ai-inference/how-it-works/).
 
 ## Architecture diagram
 
@@ -41,50 +39,48 @@ flowchart TD
 
 ### Dataflow
 
-1. A client posts an OpenAI-compatible request to `/v1/chat/completions` on a domain of the Workload.
-2. A data center near the client receives the request, and the Workload's deployment sets the Application that handles it.
-3. The Application runs its rules, including any authentication check you add, and a rule runs the Function with the _Run Function_ behavior.
-4. The Function builds the request body and calls the model with `Azion.AI.run`.
-5. AI Inference runs the model and returns the generated response to the Function.
-6. The Function shapes that response and returns it to the client along the same path.
+1. A client, such as the code of your application, posts a request to an API route on a domain of a [Workload](/en/documentation/platform/workloads/). The route can be `/v1/chat/completions`, the path OpenAI clients use, or a route of your own, such as `/api/summarize`.
+2. The data center nearest to the client receives the request. The Workload's deployment sets the [Application](/en/documentation/platform/applications/) that processes it.
+3. A rule of the Application runs the Function on that route with _Run Function_, through a [Function Instance](/en/documentation/platform/applications/functions-instances/).
+4. The Function validates the request and builds the request body. It then calls the model with `Azion.AI.run`, passing the model id and that body.
+5. AI Inference runs the model and returns the model response to the Function.
+6. The Function builds its response from the model response, and the Application delivers it to the client. The Function that the [AI Inference Starter Kit](/en/documentation/guides/application-development/frameworks/ai-inference-starter-kit/) template installs returns the model response as it is.
 
-The client knows nothing about Azion. It posts JSON to a URL and reads JSON back, as it would against any OpenAI-compatible service. Behind the domain, one execution does the rest, and the Function holds the request open until the model responds. No arrow leaves for an inference host, because the Function passes no base URL and names no host. It passes a model id, and Azion places the call.
+The Function answers a request that fails its check, such as one with no input, before any model call. With Cache, a design option, the Function also looks up a key built from the input before it calls the model. A match returns the stored result with no model call, and after a miss the Function stores the new result under that key.
 
----
+The Function holds the request open while the model generates, so the generation time adds to the response time. That wait counts toward the Function's execution time, which is wall-clock time, and not toward its CPU time. No arrow leads to an inference host, because `Azion.AI.run` takes a model id, with no base URL, host, or credential.
 
 ## Components
 
-- [Workloads](/en/documentation/platform/workloads/): receives the request on its domains, the workload domain or a custom domain, and its deployment sets the Application. The address the client posts to belongs to the Workload.
-- [Applications](/en/documentation/platform/applications/): runs its rules on the request before any of your code runs. The path the Function answers and any authentication in front of it are set in those rules. `Azion.AI.run` takes no credential, so an endpoint with no check of its own answers anyone who finds it.
-- [Functions](/en/documentation/platform/functions/): holds the inference logic and issues the model call. Your code runs nowhere else in the design, so the prompt, the model id, the context retrieved from a store, and any external service the call needs all sit in one execution.
-- [AI Inference](/en/documentation/platform/ai-inference/): runs the model, which is what removes the inference server from the design. You load no model and size no cluster, and the id from [AI models](/en/documentation/platform/ai-inference/models/) is the only address the Function needs.
-- **Azion's distributed infrastructure**: runs every part above. It is why the design has no region to choose. A data center near the client answers the request, and you select none of them.
-- [Real-Time Metrics](/en/documentation/platform/real-time-metrics/): reports the traffic and performance of the Application that serves the endpoint. A design with no inference server of your own still needs a view of what the endpoint carried.
-- [Real-Time Events](/en/documentation/platform/real-time-events/): tracks individual requests, raw data, and logs. When a response is wrong, the request that produced it is what you read here.
+- **Application**: routes the API route to the Function. A rule on the route runs the Function with _Run Function_, which needs Functions on in the Application, the default for a new one. On an Application that already serves your traffic, the route is one more rule, and every other path keeps its rules. The Application of the AI Inference Starter Kit runs its Function on every path instead.
+- **Functions**: handles each request, in JavaScript on [Azion Runtime](/en/documentation/devtools/runtime/). The Function validates the input, holds the prompt and the model id, calls the model, and shapes the response. The same execution can also read context from a store, such as [SQL Database](/en/documentation/platform/sql-database/), and call an external service.
+- **AI Inference**: runs the catalog model, so your team loads no model and sizes no cluster. The Function passes the model id, copied from the model's page in [AI models](/en/documentation/platform/ai-inference/models/), and the use case calls `Qwen/Qwen3-30B-A3B-Instruct-2507-FP8`. The model is used as published, so the design has no training step and no model version to choose beyond the id.
+- **Cache** (a design option): stores the result for a repeated input, through the [Cache API](/en/documentation/devtools/runtime/api-reference/cache/) of Azion Runtime. The Function keys each result by a hash of its input, such as the SHA-256 of a text. It fits only a task whose output is the same for every identical input, not one whose answer differs per user or per moment. A change of model needs a new cache name, so that the results of the old model are not returned.
+- **Real-Time Metrics**: reports the volume and the latency of the design. [Real-Time Metrics](/en/documentation/platform/real-time-metrics/) counts how many times your Functions ran, and measures the average time of a request to your domains, as [Build dashboards](/en/documentation/platform/real-time-metrics/build-dashboards/) lists. Neither figure isolates one route, so the use case reads the request time of the route in the HTTP Requests data source of [Real-Time Events](/en/documentation/platform/real-time-events/data-sources/#http-requests).
+
+`Azion.AI.run` takes no credential, so a route with no check of its own answers anyone who reaches the domain, and AI Inference bills every call. The check belongs in the Function, before the call. [Best practices for AI Inference](/en/documentation/platform/ai-inference/best-practices/) shows a Function that answers `401` to a request without its secret, and `403` to a model outside its list.
 
 :::note
-On the Hobby and Pro plans, AI Inference is available upon request, subject to approval. For the access each plan gives, refer to [AI Inference limits](/en/documentation/platform/ai-inference/limits/).
+AI Inference is available upon request on the Hobby and Pro plans, subject to approval. For the access of each plan, refer to [AI Inference limits](/en/documentation/platform/ai-inference/limits/).
 :::
-
----
 
 ## Implementation
 
-- [Add AI features to existing applications](/en/documentation/use-cases/build-and-run-ai-workloads/add-ai-features-to-existing-applications/) - builds this design end to end, with the summarization function and the API route.
-- [AI Inference quickstart](/en/documentation/platform/ai-inference/quickstart/) - deploys the design and posts a first request to a model on the domain it assigns.
-- [How to deploy the AI Inference Starter Kit template](/en/documentation/guides/application-development/frameworks/ai-inference-starter-kit/) - creates the Workload with its deployment, the Application, and the Function this page describes, in one deployment.
-- [Model invocation](/en/documentation/platform/ai-inference/model-invocation/) - carries the request body both interfaces accept, and the `curl` form for the HTTP endpoint.
-
----
+- [Add AI features to existing applications](/en/documentation/use-cases/build-and-run-ai-workloads/add-ai-features-to-existing-applications/) - builds this design end to end, with a summarization route, its Function, and the cache of its results.
+- [Summarize text with AI Inference and cache the summary](/en/documentation/guides/ai/inference/summarize-text-with-ai-inference-and-cache-the-summary/) - creates the Function that validates a text, calls the model, and caches each summary, and the rule that runs it on `/api/summarize`.
+- [Call a model on AI Inference from a function](/en/documentation/guides/ai/inference/call-a-model-on-ai-inference-from-a-function/) - creates a Function that calls a chat model with `Azion.AI.run` and returns its answer, with no cache.
+- [Cache a function's response with the Cache API](/en/documentation/guides/application-development/functions-and-runtime/cache-a-function-response-with-the-cache-api/) - builds the cache key for a request, stores the response, and deletes it after a write.
+- [Run a function on an application](/en/documentation/guides/application-development/functions-and-runtime/serverless-functions/) - adds the rule that runs a Function Instance on the route, in Azion Console or with the Azion API.
+- [Deploy the AI Inference Starter Kit template](/en/documentation/guides/application-development/frameworks/ai-inference-starter-kit/) - creates the Workload with its deployment, the Application, and a Function that serves an OpenAI-compatible endpoint on the workload domain.
+- [AI Inference quickstart](/en/documentation/platform/ai-inference/quickstart/) - deploys the same template and posts a first chat request to a model on the workload domain.
 
 ## Related resources
 
 <FrameBox>
 <ItemList>
-  <DocItem title="How AI Inference works" href="/en/documentation/platform/ai-inference/how-it-works/">The invocation chain hand-off by hand-off, and where Azion's part ends.</DocItem>
-  <DocItem title="AI models" href="/en/documentation/platform/ai-inference/models/">The id to pass, and what each model accepts.</DocItem>
-  <DocItem title="AI Inference limits" href="/en/documentation/platform/ai-inference/limits/">The ceilings a model call runs against, and when Azion deprovisions a model.</DocItem>
-  <DocItem title="SQL Database" href="/en/documentation/platform/sql-database/">The store a Function reads context from before it calls a model.</DocItem>
-  <DocItem title="Vector search" href="/en/documentation/platform/sql-database/vector-search/">The embedding queries that build the context a prompt carries.</DocItem>
+  <DocItem title="How AI Inference works" href="/en/documentation/platform/ai-inference/how-it-works/">The path of one model call from the client to the model, and where Azion's part ends.</DocItem>
+  <DocItem title="Model invocation" href="/en/documentation/platform/ai-inference/model-invocation/">Every field the request body accepts, through the binding and over HTTP.</DocItem>
+  <DocItem title="Best practices for AI Inference" href="/en/documentation/platform/ai-inference/best-practices/">The check before each call, the models a request can reach, and the bound on the output.</DocItem>
+  <DocItem title="AI Inference limits" href="/en/documentation/platform/ai-inference/limits/">The access each plan gives, and when Azion terminates or deprovisions a model.</DocItem>
 </ItemList>
 </FrameBox>
