@@ -16,6 +16,7 @@ import {
 	resolveBreadcrumb,
 	resolveHubList,
 	resolvePageAvailability,
+	resolveVersionLinks,
 	resolveNeighbours,
 	resolveSidebar,
 	treeHref,
@@ -34,7 +35,7 @@ import {
 	type TopNavModel,
 	withSlashes,
 } from './resolve';
-import type { PageAvailability } from './versions';
+import type { PageAvailability, PlatformVersion } from './versions';
 import rootJson from './root.json';
 import topNavJson from './topnav.json';
 import videosJson from './videos.json';
@@ -218,6 +219,14 @@ export function getPageAvailability(pathname: string, lang: Lang): Promise<PageA
 		cachedAvailability.set(key, hit);
 	}
 	return hit;
+}
+
+/** The counterpart links of the given hrefs, for links that follow the chosen version. */
+export async function getVersionLinks(
+	hrefs: readonly string[],
+	lang: Lang
+): Promise<Record<string, Partial<Record<PlatformVersion, string>>>> {
+	return resolveVersionLinks(await getNavData(), lang, hrefs);
 }
 
 export async function getNavIndex(lang: Lang): Promise<NavIndex> {

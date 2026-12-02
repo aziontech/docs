@@ -51,6 +51,8 @@ export interface MenuNode {
 	ownVersions?: PlatformVersion[];
 	/** Only when the row stands for a staged tree or a page that declares its own stage. */
 	stage?: Stage;
+	/** Where the row leads in a version its page does not cover: the page's counterpart there. */
+	versionHrefs?: Partial<Record<PlatformVersion, string>>;
 	children?: MenuNode[];
 }
 
@@ -378,6 +380,54 @@ function nodeOwnVersions(data: NavData, node: NavNode, lang: Lang): PlatformVers
 	return sorted;
 }
 
+/** Where a link to a page leads in each version the page does not cover: its counterpart there. */
+export function pageVersionHrefs(
+	data: NavData,
+	namespace: string,
+	lang: Lang,
+	owner?: NavTree
+): Partial<Record<PlatformVersion, string>> | undefined {
+	const facts = pageFacts(data, namespace, lang);
+	if (!facts?.counterpart) return undefined;
+	const covered = sortVersions(facts.versions ?? owner?.versions ?? DEFAULT_VERSION_IDS);
+	const out: Partial<Record<PlatformVersion, string>> = {};
+	for (const version of VERSION_IDS) {
+		const target = covered.includes(version) ? undefined : facts.counterpart[version];
+		const href = target ? pageHref(data, target, lang) : undefined;
+		if (href) out[version] = href;
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
+/** A row's counterpart links: its page's, or those of the root page of the tree it opens. */
+function rowVersionHrefs(
+	data: NavData,
+	node: NavNode,
+	lang: Lang,
+	owner: NavTree | undefined
+): Partial<Record<PlatformVersion, string>> | undefined {
+	if (node.page) return pageVersionHrefs(data, node.page, lang, owner);
+	const target = node.tree ? data.trees.get(node.tree) : undefined;
+	return target?.root ? pageVersionHrefs(data, target.root, lang, target) : undefined;
+}
+
+/** The counterpart links of the given hrefs, keyed by href, for links that follow the chosen version. */
+export function resolveVersionLinks(
+	data: NavData,
+	lang: Lang,
+	hrefs: readonly string[]
+): Record<string, Partial<Record<PlatformVersion, string>>> {
+	const wanted = new Set(hrefs.map(normalize));
+	const out: Record<string, Partial<Record<PlatformVersion, string>>> = {};
+	for (const namespace of data.pages.keys()) {
+		const href = pageHref(data, namespace, lang);
+		if (!href || !wanted.has(normalize(href))) continue;
+		const links = pageVersionHrefs(data, namespace, lang);
+		if (links) out[href] = links;
+	}
+	return out;
+}
+
 /** Whether a hidden row of another version stands in for a visible row of the current one. */
 function replacesVisibleRow(
 	data: NavData,
@@ -441,6 +491,7 @@ function toMenuNodes(
 			(node.page && !hasOwnLanguage(data, node.page, lang) && lang !== 'en' ? 'EN' : undefined);
 
 		const opensTree = openedTree(data, node, href, ctx);
+		const versionHrefs = href && !external ? rowVersionHrefs(data, node, lang, owner) : undefined;
 
 		if (children?.length) {
 			if (href && !node.landing) {
@@ -454,6 +505,7 @@ function toMenuNodes(
 					...(versions && { versions }),
 					...(ownVersions && { ownVersions }),
 					...(stage && { stage }),
+					...(versionHrefs && { versionHrefs }),
 				});
 			}
 			out.push({
@@ -479,6 +531,7 @@ function toMenuNodes(
 			...(versions && { versions }),
 			...(ownVersions && { ownVersions }),
 			...(stage && { stage }),
+			...(versionHrefs && { versionHrefs }),
 		});
 	});
 

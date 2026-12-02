@@ -7,6 +7,7 @@ import {
 	resolveNeighbours,
 	resolvePageAvailability,
 	resolveSidebar,
+	resolveVersionLinks,
 	targetPermalink,
 	walkTree,
 	type NavData,
@@ -410,6 +411,17 @@ describe('platform versions', () => {
 	test('a page of the current version and an older one carries no version tag', () => {
 		expect(row('Apps').ownVersions).toBeUndefined();
 		expect(row('Legacy').ownVersions).toEqual(['v3']);
+	});
+
+	test('a row leads to the counterpart of its page in a version the page does not cover', () => {
+		expect(row('Apps').versionHrefs).toEqual({ v6: '/en/documentation/product/apps/v6/' });
+		expect(row('Certs').versionHrefs).toBeUndefined();
+		expect(
+			resolveVersionLinks(nav, 'en', [
+				'/en/documentation/product/apps/',
+				'/en/documentation/product/certs/',
+			])
+		).toEqual({ '/en/documentation/product/apps/': { v6: '/en/documentation/product/apps/v6/' } });
 	});
 
 	test('an external link holds for the versions it declares', () => {
