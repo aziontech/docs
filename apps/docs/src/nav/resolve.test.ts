@@ -367,6 +367,8 @@ describe('platform versions', () => {
 					{ page: 'environments' },
 					{ page: 'certs' },
 					{ page: 'legacy' },
+					{ href: 'https://api.example.com/', label: { en: 'Reference' }, versions: ['v3', 'v4'] },
+					{ href: 'https://api.example.com/v6', label: { en: 'Reference' }, versions: ['v6'] },
 				],
 			},
 		],
@@ -407,6 +409,13 @@ describe('platform versions', () => {
 	test('a page of the current version and an older one carries no version tag', () => {
 		expect(row('Apps').ownVersions).toBeUndefined();
 		expect(row('Legacy').ownVersions).toEqual(['v3']);
+	});
+
+	test('an external link holds for the versions it declares', () => {
+		expect(row('Reference', 0).versions).toEqual(['v4', 'v3']);
+		expect(row('Reference', 1).versions).toEqual(['v6']);
+		expect(row('Reference', 1).href).toBe('https://api.example.com/v6');
+		expect(navNode.safeParse({ page: 'apps', versions: ['v6'] }).success).toBe(false);
 	});
 
 	test('a hidden v6 row stands in for the visible v4 row', () => {

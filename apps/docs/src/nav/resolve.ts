@@ -351,6 +351,7 @@ function nodeVersions(
 ): PlatformVersion[] | undefined {
 	const target = node.tree && !node.page ? data.trees.get(node.tree) : undefined;
 	const declared =
+		node.versions ??
 		(node.page ? pageFacts(data, node.page, lang)?.versions : undefined) ??
 		target?.versions ??
 		(target ? undefined : owner?.versions);
