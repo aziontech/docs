@@ -6,12 +6,12 @@ export const ptBr: ArchitecturesHomeContent = {
 	hero: {
 		title: 'Casos de uso',
 		description:
-			'Cada caso de uso é um design validado que mostra como os produtos Azion se combinam para resolvê-lo: os componentes, os fluxos e as decisões por trás de cada um.',
+			'Cada caso de uso é uma situação de negócio, explicada como um design: os produtos necessários, a arquitetura de referência, como o design funciona e os guias que o constroem.',
 	},
 
 	directory: {
 		heading: { depth: 2, slug: 'todos-os-casos-de-uso', text: 'Todos os casos de uso' },
-		intro: 'Todo caso de uso, agrupado pela solução que atende.',
+		intro: 'Os casos de uso estão agrupados pela solução que atendem.',
 		cardLink: 'Leia o caso de uso',
 		icons: {
 			'build-and-run-applications': 'ai ai-build-pillar',
