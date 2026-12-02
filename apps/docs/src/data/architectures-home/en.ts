@@ -6,12 +6,12 @@ export const en: ArchitecturesHomeContent = {
 	hero: {
 		title: 'Use Cases',
 		description:
-			'Each use case is a validated design that shows how Azion products combine to solve it: the components, the flows, and the decisions behind each one.',
+			'Each use case is a business situation, explained as a design: its required Products, its reference architecture, how the design works, and the guides that build it.',
 	},
 
 	directory: {
 		heading: { depth: 2, slug: 'all-use-cases', text: 'All use cases' },
-		intro: 'Every use case, grouped by the solution it serves.',
+		intro: 'Use cases are grouped by the Solution they serve.',
 		cardLink: 'Read the use case',
 		icons: {
 			'build-and-run-applications': 'ai ai-build-pillar',

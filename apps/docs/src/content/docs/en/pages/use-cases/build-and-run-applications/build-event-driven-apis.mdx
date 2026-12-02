@@ -1,7 +1,7 @@
 ---
 title: Build event-driven APIs
 description: >-
-  Verify payment webhooks in a function, filter repeated events with KV Store,
+  Verify payment webhooks in a Function, filter repeated events with KV Store,
   and queue each event in Upstash QStash before answering.
 meta_tags: 'event-driven api, webhooks, upstash qstash, message queue, idempotency, kv store, functions'
 namespace: use_case_build_event_driven_apis
@@ -10,9 +10,9 @@ permalink: /documentation/use-cases/build-and-run-applications/build-event-drive
 import DocCardGroup from '@aziontech/webkit/doc-card-group'
 import DocCard from '@aziontech/webkit/doc-card'
 
-A development team builds APIs that react to events instead of answering a caller on the spot, such as the webhooks a payment provider sends when a payment succeeds. The provider must get its answer at once and retries any event it does not see acknowledged, so the same event can arrive more than once, and none may be lost. This page sets up the producer side: a function route that verifies each Stripe webhook, filters repeated events with a key in KV Store, publishes the event to Upstash QStash, and answers at once. The result is measured by the share of events processed within the target time, zero events lost after retries, and the time from event to processed state.
+A development team builds APIs that react to events instead of answering a caller on the spot, such as the webhooks a payment provider sends when a payment succeeds. The provider must get its answer at once and retries any event it does not see acknowledged, so the same event can arrive more than once, and none may be lost. This page sets up the producer side: a [Function](/en/documentation/platform/functions/) route that verifies each Stripe webhook and filters repeated events with a key in [KV Store](/en/documentation/platform/kv-store/). It then publishes the event to Upstash QStash and answers at once. The result is measured by the share of events processed within the target time, zero events lost after retries, and the time from event to processed state.
 
-This page does not cover the consumer function that receives each delivery from QStash and records the event in SQL Database. The use case does not cover request-response APIs, which [Build REST and GraphQL APIs](/en/documentation/use-cases/build-and-run-applications/build-rest-and-graphql-apis/) covers, or stream analytics.
+This page does not cover the consumer Function that receives each delivery from QStash and records the event in SQL Database. The use case does not cover request-response APIs, which [Build REST and GraphQL APIs](/en/documentation/use-cases/build-and-run-applications/build-rest-and-graphql-apis/) covers, or stream analytics.
 
 ## Prerequisites
 
@@ -28,26 +28,29 @@ This page does not cover the consumer function that receives each delivery from 
 | The event API needs | Which means | Product | Documented in |
 | --- | --- | --- | --- |
 | Events accepted and acknowledged without waiting for processing | A producer route that verifies the webhook, publishes the event to Upstash QStash, and answers at once | Functions | [Publish a message to Upstash QStash from a function](/en/documentation/guides/application-development/integrations/publish-a-message-to-upstash-qstash-from-a-function/) |
+| A processed state that a repeated delivery does not duplicate | A primary key on the event ID in the consumer's table, which this page does not configure | SQL Database | [SQL Database](/en/documentation/platform/sql-database/) |
 | A repeated delivery that is not queued again | A key per event ID in a namespace, written after the publish and read before it | KV Store | [Deduplicate webhook deliveries with KV Store](/en/documentation/guides/application-development/data/deduplicate-webhook-deliveries-with-kv-store/) |
 
 ---
 
 ## Reference architecture
 
-This page builds the producer side of the *Queue-backed asynchronous API*: a producer function answers the caller at once and hands each event to Upstash QStash, which delivers it to a consumer function.
+This page builds the producer side of the *Queue-backed asynchronous API*. A producer Function answers the caller at once and hands each event to Upstash QStash, which delivers it to a consumer Function.
 
-Read the diagram as two flows joined by the queue. Solid arrows carry the request, dotted arrows carry the response, and thick arrows carry the processing flow, which runs apart from the caller's request. Each label starts with the number of the dataflow step it belongs to. The application does nothing but run the producer function on the producer route, so the diagram draws the two as one node.
+Read the diagram as two flows joined by the queue. Solid arrows carry the request, dotted arrows carry the response, and thick arrows carry the processing flow, which runs apart from the caller's request. Each label starts with the number of the dataflow step it belongs to. The Application does nothing but run the producer Function on the producer route, so the diagram draws the two as one node.
 
 ```mermaid
 %%{init: {"layout": "elk", "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
 flowchart TD
   Caller(["caller or webhook provider"])
-  App["application: producer function"]
+  WL["Workload"]
+  App["Application: producer Function"]
   KV[("KV Store")]
   Queue[["Upstash QStash"]]
-  Consumer["consumer function"]
+  Consumer["consumer Function"]
   SQL[("SQL Database")]
-  Caller -->|"1. signed webhook"| App
+  Caller -->|"1. signed webhook"| WL
+  WL -->|"1. signed webhook"| App
   App -->|"2. read, 3. write key"| KV
   App -->|"3. publish"| Queue
   KV -.->|"2. key or none"| App
@@ -59,25 +62,25 @@ flowchart TD
 
 ### Dataflow
 
-1. The payment provider sends a signed webhook to the producer route, `POST /webhook`, and the `verifyStripeWebhook` middleware rejects a request whose signature does not match. It answers `400`, and the event is never queued.
+1. The payment provider sends a signed webhook to the producer route, `POST /webhook`, which the Workload forwards to the Application. The `verifyStripeWebhook` middleware rejects a request whose signature does not match. It answers `400`, and the event is never queued.
 2. The producer reads the event ID in KV Store. A key that exists means an earlier delivery was queued, so the producer answers `200` and publishes nothing.
 3. Otherwise the producer publishes a message with the event to Upstash QStash, writes the event ID to KV Store, and answers `200`, before any processing starts. When the publish fails, it answers `500`, and the provider retries the event.
 4. QStash holds the message and delivers it to the consumer's domain, retrying a delivery that does not succeed.
 5. The consumer processes the message and writes the result to SQL Database, keyed by the event, so a message delivered twice leaves one record. This page does not configure the consumer.
 
-Duplicate handling sits on both sides of the queue: the producer's key in KV Store filters a repeated request, and the consumer's write to SQL Database is the record that decides whether an event was processed.
+Duplicate handling sits on both sides of the queue. The producer's key in KV Store filters a repeated request, and the consumer's write to SQL Database is the record that decides whether an event was processed.
 
 ### Platform Resources
 
-- **Functions**: run the producer endpoint, which accepts and queues each event, and the consumer handler, which processes each delivery. Splitting the two is what lets the caller's answer stop depending on the processing. This page builds the producer.
+- **Functions**: one Function runs the producer endpoint, which accepts and queues each event, and another runs the consumer handler, which processes each delivery. Splitting the two is what lets the caller's answer stop depending on the processing. This page builds the producer.
 - **Upstash QStash**: the integration that holds each message and delivers it to the consumer with retries. Delivery and retries move out of the producer, so a slow or failing consumer does not reach the caller.
 - **KV Store**: holds the idempotency key of each queued event, which the producer reads before it publishes. KV Store is eventually consistent and has no compare-and-set, so the key filters repeats and does not, alone, guarantee a single publish.
-- **SQL Database**: holds the processed state. A primary key on the event identifier makes a second write of the same event a no-op, which is the guard that holds when a duplicate passes the KV check.
-- **application**: the Platform Resource that routes the producer route the caller reaches. The consumer route QStash delivers to answers on the domain the producer names as the destination.
+- **SQL Database**: holds the processed state. A primary key on the event identifier makes a second write of the same event a no-op. That key is the guard that holds when a duplicate passes the KV check.
+- **Applications**: one Application processes the requests to the producer route and runs the producer Function on it. The consumer answers on the domain the producer names as the QStash destination.
 
 ### Other designs for this use case
 
-- *Scheduled job API on Functions*: for teams with work that runs on a clock, such as syncs, cleanups, or reports, where Upstash QStash schedules call a function endpoint with signed requests. No caller exists, so the control flow starts from the schedule, the function takes a lock in KV Store so runs do not overlap, and overlap and missed-run handling become the design decisions.
+- *Scheduled job API on Functions*: for teams with work that runs on a clock, such as syncs, cleanups, or reports. Upstash QStash schedules call a Function endpoint with signed requests. No caller exists, so the control flow starts from the schedule, and the Function takes a lock in KV Store so runs do not overlap. Overlap and missed-run handling become the design decisions.
 
 ---
 
@@ -87,7 +90,7 @@ This section explains how the producer filters repeated events, how it reaches Q
 
 ### The idempotency namespace
 
-The producer keeps one key per queued event in the KV Store namespace `events-idempotency`, a fast check it runs before it publishes. The check filters repeats; it does not guarantee a single publish, as the best practices below explain.
+The producer keeps one key per queued event in a KV Store namespace, a fast check it runs before it publishes. The check filters repeats; it does not guarantee a single publish.
 
 ### The queue credentials
 
@@ -122,9 +125,9 @@ Each key expires after `86400` seconds, one day, so a repeat that arrives later 
 
 | Metric | Where to read it | What working looks like |
 | --- | --- | --- |
-| Webhooks acknowledged at once | **Average Request Time** on the **Requests** dashboard of Real-Time Metrics, filtered by **Host** to the producer's domain. Refer to [Build dashboards](/en/documentation/platform/real-time-metrics/build-dashboards/#requests) | Stays low as event volume rises, because the producer never waits for processing |
+| Webhooks acknowledged at once | In Azion Console, **Average Request Time** on the **Requests** dashboard of Real-Time Metrics, filtered by **Host** to the producer's domain. Refer to [Build dashboards](/en/documentation/platform/real-time-metrics/build-dashboards/#requests) | Stays low as event volume rises, because the producer never waits for processing |
 | Events left unacknowledged | The deliveries, response codes, and retries the Stripe Dashboard lists for the endpoint. Refer to [Build a Stripe webhook handler with Functions](/en/documentation/guides/application-development/functions-and-runtime/stripe-webhooks-functions/) | Every event ends in a `200`, after retries when a publish failed |
-| Failed publishes | **HTTP Status Codes 5XX** on the **Status Codes** dashboard of Real-Time Metrics, filtered to the domain. Refer to [Build dashboards](/en/documentation/platform/real-time-metrics/build-dashboards/#status-codes) | No `500` series; one points at a failed publish, which the function logs |
+| Failed publishes | In Azion Console, **HTTP Status Codes 5XX** on the **Status Codes** dashboard of Real-Time Metrics, filtered to the domain. Refer to [Build dashboards](/en/documentation/platform/real-time-metrics/build-dashboards/#status-codes) | No `500` series; one points at a failed publish, which the Function logs |
 
 ---
 
