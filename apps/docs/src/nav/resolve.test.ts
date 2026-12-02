@@ -13,7 +13,14 @@ import {
 	type PageIndex,
 } from './resolve';
 import { navNode, navTree, platformVersionList, type NavNode } from './schema';
-import { LISTED_VERSION_IDS, VERSION_IDS, coversListedVersions, isListedVersion } from './versions';
+import {
+	DEFAULT_VERSION_IDS,
+	LISTED_VERSION_IDS,
+	VERSION_IDS,
+	coversListedVersions,
+	isListedVersion,
+	shownVersion,
+} from './versions';
 
 const pages: PageIndex = new Map([
 	['root', { en: { permalink: '/documentation/product/', title: 'Product' } }],
@@ -426,13 +433,38 @@ describe('platform versions', () => {
 		expect(availability.counterparts.v4?.href).toBe('/en/documentation/product/apps/');
 	});
 
-	test('a page with no versions covers every version, v6 included', () => {
+	test('a page with no versions covers every version but v6, which is opt-in', () => {
 		const availability = resolvePageAvailability(
 			nav,
 			buildNavIndex(nav, 'en'),
 			'/en/documentation/product/',
 			'en'
 		);
-		expect(availability.versions).toEqual(['v6', 'v4', 'v3']);
+		expect(availability.versions).toEqual(['v4', 'v3']);
+		expect(availability.declared).toBe(false);
+		expect(DEFAULT_VERSION_IDS).toEqual(['v4', 'v3']);
+	});
+
+	test('a page with no versions still shows in the v6 menu', () => {
+		expect(row('Product').versions).toBeUndefined();
+	});
+
+	test('a page that declares its versions says so', () => {
+		const availability = resolvePageAvailability(
+			nav,
+			buildNavIndex(nav, 'en'),
+			'/en/documentation/product/certs/',
+			'en'
+		);
+		expect(availability.declared).toBe(true);
+	});
+
+	test('the select shows the choice where the page covers it, else the page version', () => {
+		expect(shownVersion('v6', ['v6'])).toBe('v6');
+		expect(shownVersion('v6', ['v4', 'v3'])).toBe('v4');
+		expect(shownVersion('v6', ['v3'])).toBe('v3');
+		expect(shownVersion('v3', ['v4', 'v3'])).toBe('v3');
+		expect(shownVersion('v4', ['v6'])).toBe('v6');
+		expect(shownVersion('v4', ['v4', 'v3'])).toBe('v4');
 	});
 });

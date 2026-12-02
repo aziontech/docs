@@ -12,6 +12,8 @@ import type {
 } from './schema';
 import {
 	CURRENT_VERSION,
+	DEFAULT_VERSION_IDS,
+	PLATFORM_VERSIONS,
 	VERSION_IDS,
 	coversListedVersions,
 	sortVersions,
@@ -833,7 +835,7 @@ export function resolveHubList(
 
 /**
  * What a page tells the version select and the page header: its compatible versions (its own,
- * else its tree's, else all), its stage, and where each incompatible version's equivalent lives.
+ * else its tree's, else every version that is not opt-in), its stage, and where each incompatible version's equivalent lives.
  */
 export function resolvePageAvailability(
 	data: NavData,
@@ -857,7 +859,8 @@ export function resolvePageAvailability(
 	}
 	const facts = namespace ? pageFacts(data, namespace, lang) : undefined;
 
-	const versions = sortVersions(facts?.versions ?? tree?.versions ?? VERSION_IDS);
+	const declaredVersions = facts?.versions ?? tree?.versions;
+	const versions = sortVersions(declaredVersions ?? DEFAULT_VERSION_IDS);
 	const stage = facts?.stage ?? tree?.stage;
 
 	const counterparts: PageAvailability['counterparts'] = {};
@@ -881,13 +884,22 @@ export function resolvePageAvailability(
 			counterparts[version] = { href, label: text(target.title, lang) ?? target.id };
 	}
 
+	// A version names its own home page; the others land on the docs home of the language.
 	const home = `/${lang}/${DOCS_BASE[lang]}/`;
-	const homes = Object.fromEntries(VERSION_IDS.map((id) => [id, home])) as Record<
-		PlatformVersion,
-		string
-	>;
+	const homes = Object.fromEntries(
+		PLATFORM_VERSIONS.map((entry) => [
+			entry.id,
+			('home' in entry ? pageHref(data, entry.home, lang) : undefined) ?? home,
+		])
+	) as Record<PlatformVersion, string>;
 
-	return { versions, ...(stage && { stage }), counterparts, homes };
+	return {
+		versions,
+		declared: declaredVersions !== undefined,
+		...(stage && { stage }),
+		counterparts,
+		homes,
+	};
 }
 
 export interface Crumb {
