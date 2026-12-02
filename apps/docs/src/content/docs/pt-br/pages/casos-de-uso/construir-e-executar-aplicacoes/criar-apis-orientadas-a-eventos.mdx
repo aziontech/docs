@@ -1,7 +1,7 @@
 ---
 title: Criar APIs orientadas a eventos
 description: >-
-  Verifique webhooks de pagamento em uma function, filtre eventos repetidos com
+  Verifique webhooks de pagamento em uma Function, filtre eventos repetidos com
   o KV Store e enfileire cada evento no Upstash QStash antes de responder.
 meta_tags: 'event-driven api, webhooks, upstash qstash, message queue, idempotency, kv store, functions'
 namespace: use_case_build_event_driven_apis
@@ -10,9 +10,9 @@ permalink: /documentacao/casos-de-uso/construir-e-executar-aplicacoes/criar-apis
 import DocCardGroup from '@aziontech/webkit/doc-card-group'
 import DocCard from '@aziontech/webkit/doc-card'
 
-Um time de desenvolvimento constrói APIs que reagem a eventos em vez de responder a um chamador na hora, como os webhooks que um provedor de pagamentos envia quando um pagamento é concluído. O provedor precisa receber a resposta na hora e reenvia qualquer evento que não vê confirmado, então o mesmo evento pode chegar mais de uma vez, e nenhum pode se perder. Esta página configura o lado produtor: uma rota de function que verifica cada webhook do Stripe, filtra eventos repetidos com uma chave no KV Store, publica o evento no Upstash QStash e responde na hora. O resultado é medido pela parcela de eventos processados dentro do tempo-alvo, por zero eventos perdidos depois das novas tentativas e pelo tempo entre o evento e o estado processado.
+Um time de desenvolvimento constrói APIs que reagem a eventos em vez de responder a um chamador na hora, como os webhooks que um provedor de pagamentos envia quando um pagamento é concluído. O provedor precisa receber a resposta na hora e reenvia qualquer evento que não vê confirmado, então o mesmo evento pode chegar mais de uma vez, e nenhum pode se perder. Esta página configura o lado produtor: uma rota de [Function](/pt-br/documentacao/plataforma/functions/) que verifica cada webhook do Stripe e filtra eventos repetidos com uma chave no [KV Store](/pt-br/documentacao/plataforma/kv-store/). Depois, ela publica o evento no Upstash QStash e responde na hora. O resultado é medido pela parcela de eventos processados dentro do tempo-alvo, por zero eventos perdidos depois das novas tentativas e pelo tempo entre o evento e o estado processado.
 
-Esta página não cobre a function consumidora que recebe cada entrega do QStash e registra o evento no SQL Database. O caso de uso não cobre APIs de requisição e resposta, que [Criar APIs REST e GraphQL](/pt-br/documentacao/casos-de-uso/construir-e-executar-aplicacoes/criar-apis-rest-e-graphql/) cobre, nem análise de streams.
+Esta página não cobre a Function consumidora que recebe cada entrega do QStash e registra o evento no SQL Database. O caso de uso não cobre APIs de requisição e resposta, que [Criar APIs REST e GraphQL](/pt-br/documentacao/casos-de-uso/construir-e-executar-aplicacoes/criar-apis-rest-e-graphql/) cobre, nem análise de streams.
 
 ## Pré-requisitos
 
@@ -28,24 +28,25 @@ Esta página não cobre a function consumidora que recebe cada entrega do QStash
 | A API de eventos precisa de | O que significa | Produto | Documentado em |
 | --- | --- | --- | --- |
 | Eventos aceitos e confirmados sem esperar pelo processamento | Uma rota produtora que verifica o webhook, publica o evento no Upstash QStash e responde na hora | Functions | [Publique uma mensagem no Upstash QStash a partir de uma function](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/integracoes/publicar-uma-mensagem-no-upstash-qstash-a-partir-de-uma-function/) |
+| Um estado processado que uma entrega repetida não duplica | Uma chave primária no ID do evento na tabela do consumidor, que esta página não configura | SQL Database | [SQL Database](/pt-br/documentacao/plataforma/sql-database/) |
 | Uma entrega repetida que não é enfileirada de novo | Uma chave por ID de evento em um namespace, gravada depois da publicação e lida antes dela | KV Store | [Deduplique entregas de webhook com KV Store](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/dados/deduplicar-entregas-de-webhook-com-kv-store/) |
 
 ---
 
 ## Arquitetura de referência
 
-Esta página constrói o lado produtor da *API assíncrona apoiada em fila*: uma function produtora responde ao chamador na hora e entrega cada evento ao Upstash QStash, que o entrega a uma function consumidora.
+Esta página constrói o lado produtor da *API assíncrona apoiada em fila*. Uma Function produtora responde ao chamador na hora e entrega cada evento ao Upstash QStash, que o entrega a uma Function consumidora.
 
-Leia o diagrama como dois fluxos ligados pela fila. As setas contínuas levam a requisição, as setas pontilhadas levam a resposta, e as setas grossas levam o fluxo de processamento, que roda separado da requisição do chamador. Cada rótulo começa pelo número da etapa do fluxo de dados a que pertence. A aplicação não faz nada além de executar a function produtora na rota produtora, então o diagrama desenha as duas como um único nó.
+Leia o diagrama como dois fluxos ligados pela fila. As setas contínuas levam a requisição, as setas pontilhadas levam a resposta, e as setas grossas levam o fluxo de processamento, que roda separado da requisição do chamador. Cada rótulo começa pelo número da etapa do fluxo de dados a que pertence. A Application não faz nada além de executar a Function produtora na rota produtora, então o diagrama desenha as duas como um único nó.
 
 ```mermaid
 %%{init: {"layout": "elk", "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
 flowchart TD
   Caller(["chamador ou provedor de webhooks"])
-  App["aplicação: function produtora"]
+  App["Application: Function produtora"]
   KV[("KV Store")]
   Queue[["Upstash QStash"]]
-  Consumer["function consumidora"]
+  Consumer["Function consumidora"]
   SQL[("SQL Database")]
   Caller -->|"1. webhook assinado"| App
   App -->|"2. lê, 3. grava a chave"| KV
@@ -60,38 +61,38 @@ flowchart TD
 ### Fluxo de dados
 
 1. O provedor de pagamentos envia um webhook assinado à rota produtora, `POST /webhook`, e o middleware `verifyStripeWebhook` rejeita uma requisição cuja assinatura não confere. Ele responde `400`, e o evento nunca é enfileirado.
-2. A function produtora lê o ID do evento no KV Store. Uma chave que existe significa que uma entrega anterior foi enfileirada, então a function produtora responde `200` e não publica nada.
-3. Caso contrário, a function produtora publica uma mensagem com o evento no Upstash QStash, grava o ID do evento no KV Store e responde `200`, antes que qualquer processamento comece. Quando a publicação falha, ela responde `500`, e o provedor reenvia o evento.
+2. A Function produtora lê o ID do evento no KV Store. Uma chave que existe significa que uma entrega anterior foi enfileirada, então a Function produtora responde `200` e não publica nada.
+3. Caso contrário, a Function produtora publica uma mensagem com o evento no Upstash QStash, grava o ID do evento no KV Store e responde `200`, antes que qualquer processamento comece. Quando a publicação falha, ela responde `500`, e o provedor reenvia o evento.
 4. O QStash guarda a mensagem e a entrega no domínio do consumidor, com novas tentativas para uma entrega que não tem sucesso.
-5. A function consumidora processa a mensagem e grava o resultado no SQL Database, indexado pelo evento, então uma mensagem entregue duas vezes deixa um único registro. Esta página não configura a function consumidora.
+5. A Function consumidora processa a mensagem e grava o resultado no SQL Database, indexado pelo evento, então uma mensagem entregue duas vezes deixa um único registro. Esta página não configura a Function consumidora.
 
-O tratamento de duplicatas fica dos dois lados da fila: a chave da function produtora no KV Store filtra uma requisição repetida, e a gravação da function consumidora no SQL Database é o registro que decide se um evento foi processado.
+O tratamento de duplicatas fica dos dois lados da fila. A chave da Function produtora no KV Store filtra uma requisição repetida, e a gravação da Function consumidora no SQL Database é o registro que decide se um evento foi processado.
 
 ### Recursos da plataforma
 
-- **Functions**: executam o endpoint produtor, que aceita e enfileira cada evento, e o handler consumidor, que processa cada entrega. Separar os dois é o que faz a resposta ao chamador deixar de depender do processamento. Esta página constrói o produtor.
-- **Upstash QStash**: a integração que guarda cada mensagem e a entrega ao consumidor com novas tentativas. A entrega e as novas tentativas saem da function produtora, então um consumidor lento ou com falhas não chega ao chamador.
-- **KV Store**: guarda a chave de idempotência de cada evento enfileirado, que a function produtora lê antes de publicar. O KV Store tem consistência eventual e não tem compare-and-set, então a chave filtra repetições e não garante, sozinha, uma única publicação.
-- **SQL Database**: guarda o estado processado. Uma chave primária no identificador do evento faz uma segunda gravação do mesmo evento não ter efeito, e é essa a proteção que vale quando uma duplicata passa pela verificação no KV Store.
-- **aplicação**: o Platform Resource que encaminha a rota produtora que o chamador alcança. A rota consumidora em que o QStash entrega responde no domínio que a function produtora indica como destino.
+- **Functions**: uma Function executa o endpoint produtor, que aceita e enfileira cada evento, e outra executa o handler consumidor, que processa cada entrega. Separar os dois é o que faz a resposta ao chamador deixar de depender do processamento. Esta página constrói o produtor.
+- **Upstash QStash**: a integração que guarda cada mensagem e a entrega ao consumidor com novas tentativas. A entrega e as novas tentativas saem da Function produtora, então um consumidor lento ou com falhas não chega ao chamador.
+- **KV Store**: guarda a chave de idempotência de cada evento enfileirado, que a Function produtora lê antes de publicar. O KV Store tem consistência eventual e não tem compare-and-set, então a chave filtra repetições e não garante, sozinha, uma única publicação.
+- **SQL Database**: guarda o estado processado. Uma chave primária no identificador do evento faz uma segunda gravação do mesmo evento não ter efeito. Essa chave é a proteção que vale quando uma duplicata passa pela verificação no KV Store.
+- **Applications**: uma Application processa as requisições para a rota produtora e executa a Function produtora nela. O consumidor responde no domínio que a Function produtora indica como destino do QStash.
 
 ### Outros designs para este caso de uso
 
-- *API de jobs agendados sobre Functions*: para times com trabalho que roda em um horário, como sincronizações, limpezas ou relatórios, em que agendamentos do Upstash QStash chamam um endpoint de function com requisições assinadas. Não existe chamador, então o fluxo de controle começa no agendamento, a function obtém um lock no KV Store para que as execuções não se sobreponham, e o tratamento de sobreposição e de execuções perdidas passa a ser a decisão de design.
+- *API de jobs agendados sobre Functions*: para times com trabalho que roda em um horário, como sincronizações, limpezas ou relatórios. Agendamentos do Upstash QStash chamam um endpoint de Function com requisições assinadas. Não existe chamador, então o fluxo de controle começa no agendamento, e a Function obtém um lock no KV Store para que as execuções não se sobreponham. O tratamento de sobreposição e de execuções perdidas passa a ser a decisão de design.
 
 ---
 
 ## Como o design funciona
 
-Esta seção explica como a function produtora filtra eventos repetidos, como ela chega ao QStash e como decide se enfileira cada evento.
+Esta seção explica como a Function produtora filtra eventos repetidos, como ela chega ao QStash e como decide se enfileira cada evento.
 
 ### Namespace de idempotência
 
-A function produtora guarda uma chave por evento enfileirado no namespace `events-idempotency` do KV Store, uma verificação rápida que ela executa antes de publicar. A verificação filtra repetições; ela não garante uma única publicação, como as boas práticas deste caso de uso explicam.
+A Function produtora guarda uma chave por evento enfileirado em um namespace do KV Store, uma verificação rápida que ela executa antes de publicar. A verificação filtra repetições; ela não garante uma única publicação.
 
 ### Credenciais da fila
 
-A function produtora se autentica no QStash com o token do QStash e publica no domínio do consumidor. Os dois valores são variáveis de ambiente da conta, então nenhum deles entra no código, e o destino muda sem uma edição de código.
+A Function produtora se autentica no QStash com o token do QStash e publica no domínio do consumidor. Os dois valores são variáveis de ambiente da conta, então nenhum deles entra no código, e o destino muda sem uma edição de código.
 
 ### Rota produtora
 
@@ -122,9 +123,9 @@ Cada chave expira depois de `86400` segundos, um dia, então uma repetição que
 
 | Métrica | Onde ler | Como fica quando funciona |
 | --- | --- | --- |
-| Webhooks confirmados na hora | **Average Request Time** no dashboard **Requests** do Real-Time Metrics, filtrado por **Host** pelo domínio da function produtora. Consulte [Dashboards de Build](/pt-br/documentacao/plataforma/real-time-metrics/dashboards-build/#requests) | Continua baixo conforme o volume de eventos sobe, porque a function produtora nunca espera pelo processamento |
+| Webhooks confirmados na hora | No Azion Console, **Average Request Time** no dashboard **Requests** do Real-Time Metrics, filtrado por **Host** pelo domínio da Function produtora. Consulte [Dashboards de Build](/pt-br/documentacao/plataforma/real-time-metrics/dashboards-build/#requests) | Continua baixo conforme o volume de eventos sobe, porque a Function produtora nunca espera pelo processamento |
 | Eventos sem confirmação | As entregas, os códigos de resposta e as novas tentativas que o Stripe Dashboard lista para o endpoint. Consulte [Construa um handler de webhooks do Stripe com Functions](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/webhooks-stripe-functions/) | Todo evento termina em um `200`, depois de novas tentativas quando uma publicação falhou |
-| Publicações que falharam | **HTTP Status Codes 5XX** no dashboard **Status Codes** do Real-Time Metrics, filtrado pelo domínio. Consulte [Dashboards de Build](/pt-br/documentacao/plataforma/real-time-metrics/dashboards-build/#status-codes) | Nenhuma série de `500`; uma série aponta para uma publicação que falhou, que a function registra no log |
+| Publicações que falharam | No Azion Console, **HTTP Status Codes 5XX** no dashboard **Status Codes** do Real-Time Metrics, filtrado pelo domínio. Consulte [Dashboards de Build](/pt-br/documentacao/plataforma/real-time-metrics/dashboards-build/#status-codes) | Nenhuma série de `500`; uma série aponta para uma publicação que falhou, que a Function registra no log |
 
 ---
 
@@ -133,7 +134,7 @@ Cada chave expira depois de `86400` segundos, um dia, então uma repetição que
 - **Trate a chave do KV como um filtro, não como uma garantia.** O KV Store tem consistência eventual: uma gravação fica visível em todos os lugares em até 60 segundos, e o cliente não tem compare-and-set. Duas entregas de um mesmo evento próximas uma da outra podem ler, ambas, que não há chave e publicar, ambas, então o consumidor ainda precisa registrar cada ID de evento uma única vez. Para o modelo de consistência, consulte [Como o KV Store funciona](/pt-br/documentacao/plataforma/kv-store/como-funciona/#consistencia).
 - **Grave a chave só depois que a publicação tiver sucesso.** Uma chave gravada antes de uma publicação que falha marca o evento como enfileirado, a nova tentativa do provedor lê a chave, e o evento nunca é enfileirado.
 - **Responda 500 quando o evento não for enfileirado.** O provedor reenvia um evento que o endpoint não confirma. Uma resposta de erro transforma uma publicação que falhou em uma nova tentativa em vez de um evento perdido.
-- **Mantenha uma chave por evento, não por mensagem.** O KV Store aceita uma gravação por segundo na mesma chave, e o ID do evento muda a cada evento, então a function produtora grava cada chave uma única vez.
+- **Mantenha uma chave por evento, não por mensagem.** O KV Store aceita uma gravação por segundo na mesma chave, e o ID do evento muda a cada evento, então a Function produtora grava cada chave uma única vez.
 
 ---
 
