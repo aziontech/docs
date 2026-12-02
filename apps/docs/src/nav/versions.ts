@@ -7,7 +7,14 @@ export const PLATFORM_VERSIONS = [
 	// agent outputs), `short` in the select and the menu's tags. Authored prose keeps "API v4".
 	// A version with `listed: false` is valid in the frontmatter and the trees, and its pages build,
 	// but the select, the menu filter, and the agent outputs leave it out until it is listed.
-	{ id: 'v6', label: 'API v6.x', short: 'v6.x', stage: 'preview', listed: false },
+	{
+		id: 'v6',
+		label: 'API v6.x',
+		short: 'v6.x',
+		stage: 'preview',
+		optIn: true, // covers only the pages that declare it
+		home: 'documentation_products_devtools_azion_api_overview_v6', // where choosing it lands
+	},
 	{ id: 'v4', label: 'API v4.x', short: 'v4.x', current: true },
 	{ id: 'v3', label: 'API v3.x', short: 'v3.x', stage: 'deprecated' },
 ] as const;
@@ -25,6 +32,11 @@ export const VERSION_PARAM = 'api';
 /** Every version id, in the order of PLATFORM_VERSIONS. */
 export const VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.map((version) => version.id);
 
+/** The versions a page with no `versions` covers: every version that is not opt-in. */
+export const DEFAULT_VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.filter(
+	(version) => !('optIn' in version) || !version.optIn
+).map((version) => version.id);
+
 /** The versions a reader can choose: the select lists them, and a stored choice or `?api=` must be one. */
 export const LISTED_VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.filter(
 	(version) => !('listed' in version) || version.listed
@@ -34,11 +46,13 @@ export const LISTED_VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.filter(
 export interface PageAvailability {
 	/** Every compatible version, in the order of PLATFORM_VERSIONS. */
 	versions: PlatformVersion[];
+	/** Whether the page or its tree declares its versions; else they are DEFAULT_VERSION_IDS. */
+	declared: boolean;
 	/** The page's own stage, else its tree's. */
 	stage?: Stage;
 	/** The equivalent page in each version where this page does NOT apply. */
 	counterparts: Partial<Record<PlatformVersion, { href: string; label: string }>>;
-	/** The docs entry page per version (for now, the home of the language). */
+	/** The page a reader lands on per version when this page has no equivalent in it. */
 	homes: Record<PlatformVersion, string>;
 }
 
@@ -69,4 +83,21 @@ export function pageVersionOf(
 	availability: { versions: readonly PlatformVersion[] } | null | undefined
 ): PlatformVersion | undefined {
 	return availability?.versions.length === 1 ? availability.versions[0] : undefined;
+}
+
+/** The versions a page declares, or undefined when it declares none and the menu keeps the choice. */
+export function declaredVersionsOf(
+	availability: Pick<PageAvailability, 'versions' | 'declared'> | null | undefined
+): PlatformVersion[] | undefined {
+	return availability?.declared ? [...availability.versions] : undefined;
+}
+
+/** The version the select shows: the choice if the page covers it, else current, else the newest covered. */
+export function shownVersion(
+	chosen: PlatformVersion,
+	versions: readonly PlatformVersion[]
+): PlatformVersion {
+	if (versions.includes(chosen)) return chosen;
+	if (versions.includes(CURRENT_VERSION)) return CURRENT_VERSION;
+	return sortVersions(versions)[0] ?? chosen;
 }

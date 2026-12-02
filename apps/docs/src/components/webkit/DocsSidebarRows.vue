@@ -88,24 +88,24 @@
 			@click="emit('navigate', $event, node)"
 		>
 			<template
-				v-if="node.tagValue || node.ownVersions || menuStage(node) || isExternal(node.href)"
+				v-if="node.tagValue || rowVersions(node) || rowStage(node) || isExternal(node.href)"
 				#tag
 			>
 				<span
-					v-if="node.tagValue || node.ownVersions || menuStage(node)"
+					v-if="node.tagValue || rowVersions(node) || rowStage(node)"
 					class="flex items-center gap-(--spacing-xxs)"
 				>
 					<Tag v-if="node.tagValue" :label="node.tagValue" severity="info" rounded />
 					<Tag
-						v-for="own in node.ownVersions ?? []"
+						v-for="own in rowVersions(node) ?? []"
 						:key="own"
 						:label="versionLabels[own]"
 						severity="secondary"
 					/>
 					<Tag
-						v-if="menuStage(node)"
-						:label="stageLabels[menuStage(node)!]"
-						:severity="STAGE_SEVERITY[menuStage(node)!]"
+						v-if="rowStage(node)"
+						:label="stageLabels[rowStage(node)!]"
+						:severity="STAGE_SEVERITY[rowStage(node)!]"
 					/>
 				</span>
 				<!-- A row that leaves the site carries the arrow the docs use for external links. -->
@@ -169,6 +169,15 @@ const emit = defineEmits<{
 // select, the page header and the banner already say it.
 const menuStage = (node: MenuNode): Stage | undefined =>
 	node.stage === 'deprecated' ? undefined : node.stage;
+
+// A page row of API v6 only carries no tag: the select, the tag beside the page title, and the
+// banner already say it. Every other row keeps its version and stage tags.
+const isV6PageRow = (node: MenuNode): boolean =>
+	!node.opensTree && node.ownVersions?.length === 1 && node.ownVersions[0] === 'v6';
+const rowStage = (node: MenuNode): Stage | undefined =>
+	isV6PageRow(node) ? undefined : menuStage(node);
+const rowVersions = (node: MenuNode): PlatformVersion[] | undefined =>
+	isV6PageRow(node) ? undefined : node.ownVersions;
 
 // Same colours as the stage tag beside the page title: a stage in progress is info, a stage on its way out a warning.
 const STAGE_SEVERITY = {

@@ -156,8 +156,11 @@ const matchesVersion = (versions: PlatformVersion[] | undefined) =>
  * and the rows above it always match; nothing needs holding in place.
  */
 function byVersion(nodes: MenuNode[]): MenuNode[] {
-	return nodes.flatMap((node) => {
-		if (!matchesVersion(node.versions)) return [];
+	return nodes.flatMap((source) => {
+		if (!matchesVersion(source.versions)) return [];
+		// A row whose page has a counterpart in the chosen version leads there.
+		const swapped = source.versionHrefs?.[props.version];
+		const node = swapped ? { ...source, href: swapped } : source;
 		if (!node.children?.length) return [node];
 		const children = byVersion(node.children);
 		if (children.length) return [{ ...node, children }];

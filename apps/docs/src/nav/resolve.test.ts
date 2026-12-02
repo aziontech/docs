@@ -7,13 +7,22 @@ import {
 	resolveNeighbours,
 	resolvePageAvailability,
 	resolveSidebar,
+	resolveVersionLinks,
 	targetPermalink,
 	walkTree,
 	type NavData,
 	type PageIndex,
 } from './resolve';
 import { navNode, navTree, platformVersionList, type NavNode } from './schema';
-import { LISTED_VERSION_IDS, VERSION_IDS, coversListedVersions, isListedVersion } from './versions';
+import {
+	DEFAULT_VERSION_IDS,
+	LISTED_VERSION_IDS,
+	VERSION_IDS,
+	coversListedVersions,
+	isListedVersion,
+	declaredVersionsOf,
+	shownVersion,
+} from './versions';
 
 const pages: PageIndex = new Map([
 	['root', { en: { permalink: '/documentation/product/', title: 'Product' } }],
@@ -360,6 +369,8 @@ describe('platform versions', () => {
 					{ page: 'environments' },
 					{ page: 'certs' },
 					{ page: 'legacy' },
+					{ href: 'https://api.example.com/', label: { en: 'Reference' }, versions: ['v3', 'v4'] },
+					{ href: 'https://api.example.com/v6', label: { en: 'Reference' }, versions: ['v6'] },
 				],
 			},
 		],
@@ -375,27 +386,55 @@ describe('platform versions', () => {
 		}).groups[0].items;
 	const row = (label: string, index = 0) => rows().filter((item) => item.label === label)[index];
 
-	test('v6 is valid in the frontmatter and the trees, but not listed in the select', () => {
+	test('v6 is valid in the frontmatter and the trees, and listed in the select', () => {
 		expect(platformVersionList.safeParse(['v6']).success).toBe(true);
 		expect(navTree.safeParse({ ...tree, versions: ['v6'], counterpart: { v4: 'x' } }).success).toBe(
 			true
 		);
 		expect(VERSION_IDS).toContain('v6');
-		expect(LISTED_VERSION_IDS).not.toContain('v6');
-		expect(isListedVersion('v6')).toBe(false);
+		expect(LISTED_VERSION_IDS).toContain('v6');
+		expect(isListedVersion('v6')).toBe(true);
 		expect(isListedVersion('v4')).toBe(true);
 	});
 
 	test('a page of every listed version is unrestricted', () => {
-		expect(coversListedVersions(['v3', 'v4'])).toBe(true);
+		expect(coversListedVersions(['v3', 'v4', 'v6'])).toBe(true);
+		expect(coversListedVersions(['v3', 'v4'])).toBe(false);
 		expect(coversListedVersions(['v4'])).toBe(false);
-		expect(row('Certs').versions).toBeUndefined();
+	});
+
+	test('a page of v3 and v4 is restricted once v6 is listed, with no version tag', () => {
+		expect(row('Certs').versions).toEqual(['v4', 'v3']);
 		expect(row('Certs').ownVersions).toBeUndefined();
 	});
 
 	test('a page of the current version and an older one carries no version tag', () => {
 		expect(row('Apps').ownVersions).toBeUndefined();
 		expect(row('Legacy').ownVersions).toEqual(['v3']);
+	});
+
+	test('a row leads to the counterpart of its page in a version the page does not cover', () => {
+		expect(row('Apps').versionHrefs).toEqual({ v6: '/en/documentation/product/apps/v6/' });
+		expect(row('Certs').versionHrefs).toBeUndefined();
+		expect(
+			resolveVersionLinks(nav, 'en', [
+				'/en/documentation/product/apps/',
+				'/en/documentation/product/certs/',
+			])
+		).toEqual({ '/en/documentation/product/apps/': { v6: '/en/documentation/product/apps/v6/' } });
+	});
+
+	test('an external link holds for the versions it declares', () => {
+		expect(row('Reference', 0).versions).toEqual(['v4', 'v3']);
+		expect(row('Reference', 1).versions).toEqual(['v6']);
+		expect(row('Reference', 1).href).toBe('https://api.example.com/v6');
+		expect(navNode.safeParse({ page: 'apps', versions: ['v6'] }).success).toBe(false);
+	});
+
+	test('only a page that declares its versions hands them to the menu', () => {
+		expect(declaredVersionsOf({ versions: ['v4', 'v6'], declared: true })).toEqual(['v4', 'v6']);
+		expect(declaredVersionsOf({ versions: ['v4', 'v3'], declared: false })).toBeUndefined();
+		expect(declaredVersionsOf(null)).toBeUndefined();
 	});
 
 	test('a hidden v6 row stands in for the visible v4 row', () => {
@@ -422,13 +461,38 @@ describe('platform versions', () => {
 		expect(availability.counterparts.v4?.href).toBe('/en/documentation/product/apps/');
 	});
 
-	test('a page with no versions covers every version, v6 included', () => {
+	test('a page with no versions covers every version but v6, which is opt-in', () => {
 		const availability = resolvePageAvailability(
 			nav,
 			buildNavIndex(nav, 'en'),
 			'/en/documentation/product/',
 			'en'
 		);
-		expect(availability.versions).toEqual(['v6', 'v4', 'v3']);
+		expect(availability.versions).toEqual(['v4', 'v3']);
+		expect(availability.declared).toBe(false);
+		expect(DEFAULT_VERSION_IDS).toEqual(['v4', 'v3']);
+	});
+
+	test('a page with no versions still shows in the v6 menu', () => {
+		expect(row('Product').versions).toBeUndefined();
+	});
+
+	test('a page that declares its versions says so', () => {
+		const availability = resolvePageAvailability(
+			nav,
+			buildNavIndex(nav, 'en'),
+			'/en/documentation/product/certs/',
+			'en'
+		);
+		expect(availability.declared).toBe(true);
+	});
+
+	test('the select shows the choice where the page covers it, else the page version', () => {
+		expect(shownVersion('v6', ['v6'])).toBe('v6');
+		expect(shownVersion('v6', ['v4', 'v3'])).toBe('v4');
+		expect(shownVersion('v6', ['v3'])).toBe('v3');
+		expect(shownVersion('v3', ['v4', 'v3'])).toBe('v3');
+		expect(shownVersion('v4', ['v6'])).toBe('v6');
+		expect(shownVersion('v4', ['v4', 'v3'])).toBe('v4');
 	});
 });

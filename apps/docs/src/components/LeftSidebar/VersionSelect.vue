@@ -31,7 +31,7 @@ export interface VersionLabels {
 				>
 					<i class="ai ai-azion-api text-(--text-muted)" aria-hidden="true" />
 					<span class="sr-only">{{ labels.label }}:</span>
-					<span>{{ shortOf(version) }}</span>
+					<span>{{ shortOf(shown) }}</span>
 					<i
 						class="pi pi-chevron-down text-(--text-muted) transition-transform duration-150 ease-out motion-reduce:transition-none group-data-[state=open]:rotate-180"
 						aria-hidden="true"
@@ -45,7 +45,7 @@ export interface VersionLabels {
 				v-for="option in options"
 				:key="option.id"
 				:value="option.id"
-				:selected="option.id === version"
+				:selected="option.id === shown"
 			>
 				{{ option.short }}
 				<template v-if="option.status" #right>
@@ -84,7 +84,9 @@ import {
 	CURRENT_VERSION,
 	PLATFORM_VERSIONS,
 	isListedVersion,
+	declaredVersionsOf,
 	pageVersionOf,
+	shownVersion,
 	type PageAvailability,
 } from '~/nav/versions';
 
@@ -113,7 +115,14 @@ const props = withDefaults(defineProps<Props>(), {
 });
 
 // The page defines the context: on a single-version page the select shows that version.
-const { version, setVersion } = usePlatformVersion(pageVersionOf(props.availability));
+const { version, setVersion } = usePlatformVersion(
+	pageVersionOf(props.availability),
+	declaredVersionsOf(props.availability)
+);
+
+// What the page is about: the reader's choice when the page covers it, else the page's own version.
+// On a page with no v6, the select shows v4 while the choice, and the menu, stay on v6.
+const shown = computed(() => shownVersion(version.value, props.availability.versions));
 
 const triggerRef = ref<HTMLElement | null>(null);
 

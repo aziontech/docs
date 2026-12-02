@@ -50,6 +50,8 @@ const baseNode = z.object({
 		.regex(/^[a-z0-9-]+$/)
 		.optional(),
 	label: localized.optional(),
+	/** The versions an external link holds for, such as one reference per API version; a page row takes its page's. */
+	versions: platformVersionList.optional(),
 	slug: localized.optional(),
 	icon: z.string().min(1).optional(),
 	tag: z.string().min(1).optional(),
@@ -98,6 +100,9 @@ export const navNode: z.ZodType<NavNode> = baseNode
 	})
 	.refine((n) => !n.description || Boolean(n.href), {
 		message: 'only an external link carries its own description',
+	})
+	.refine((n) => !n.versions || Boolean(n.href), {
+		message: 'only an external link carries its own versions; a page declares them in frontmatter',
 	});
 
 export const navGroup = z.object({

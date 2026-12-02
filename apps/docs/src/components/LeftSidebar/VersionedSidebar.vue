@@ -11,7 +11,7 @@
 import DocsSidebar from '~/components/webkit/DocsSidebar.vue';
 import type { DocsSidebarProps } from '~/components/webkit/docs-sidebar-props';
 import { usePlatformVersion } from '~/composables/use-platform-version';
-import { pageVersionOf, type PageAvailability } from '~/nav/versions';
+import { declaredVersionsOf, pageVersionOf, type PageAvailability } from '~/nav/versions';
 
 import type { VersionLabels } from './VersionSelect.vue';
 
@@ -36,5 +36,8 @@ interface Props {
 const props = defineProps<Props>();
 
 // A single-version page defines the version, on the server and in the first client render.
-const { version } = usePlatformVersion(pageVersionOf(props.availability));
+const { version } = usePlatformVersion(
+	pageVersionOf(props.availability),
+	declaredVersionsOf(props.availability)
+);
 </script>

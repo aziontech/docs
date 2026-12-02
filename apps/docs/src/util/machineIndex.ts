@@ -336,10 +336,13 @@ export function availabilityTag(
 }
 
 /** The lines the generated Markdown twin carries under its title, as a blockquote. Empty for an
- * unrestricted, generally available page. Nothing is filtered: the lines say what applies. */
+ * unrestricted, generally available page. Nothing is filtered: the lines say what applies. A page
+ * that declares no versions carries no version line, though an opt-in version leaves it out. */
 export function twinAvailabilityNote(availability: PageAvailability, lang: Lang): string {
 	const restricted =
-		availability.versions.length > 0 && !coversListedVersions(availability.versions);
+		availability.declared &&
+		availability.versions.length > 0 &&
+		!coversListedVersions(availability.versions);
 	const lines: string[] = [];
 	if (restricted) {
 		// Only versions a reader can choose: an unlisted version stays out of the agent outputs.
