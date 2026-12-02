@@ -29,7 +29,7 @@ Este caso de uso não cobre APIs sem interface de usuário, que [Criar APIs REST
 | Páginas renderizadas a cada requisição e rotas de API no mesmo projeto | O código de servidor do build Next.js, implantado como uma Function que uma regra executa em todo caminho que não é um asset estático | Functions | [Desenvolva com Next.js](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/frameworks/next/) |
 | Dados relacionais que as páginas leem e as rotas gravam | Leituras de uma read replica do banco de dados dentro da Function, e gravações pela Azion API | SQL Database | [Grave linhas no SQL Database a partir de uma function](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/dados/gravar-linhas-no-sql-database-a-partir-de-uma-function/) |
 | Assets do build servidos sem executar a Function | O resultado estático do build, enviado a um bucket que regras entregam para `/_next/static/` e para tipos de arquivo estático | Object Storage | [Desenvolva com Next.js](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/frameworks/next/) |
-| Respostas guardadas para requisições repetidas | Uma entrada da Cache API, que uma requisição seguinte encontra só no mesmo isolate | Cache | [Cache API](/pt-br/documentacao/devtools/runtime/api-reference/cache/) |
+| Páginas guardadas para requisições repetidas | Uma cache setting que uma regra aplica aos caminhos das páginas, para o Cache guardar as páginas que a Function renderiza | Cache | [Cache settings](/pt-br/documentacao/plataforma/applications/cache/cache-settings/) |
 | Sessões, como opção de design | Um namespace que a Function lê e grava, com consistência eventual | KV Store | [Como o KV Store funciona](/pt-br/documentacao/plataforma/kv-store/como-funciona/) |
 | Um deploy a cada commit | O repositório importado pelo Azion GitHub App, que implanta cada push | Azion GitHub App (integração) | [Importe um projeto do GitHub](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/automacao/importar-um-projeto-existente-do-github/) |
 
@@ -59,14 +59,15 @@ flowchart TD
   WL -->|"2, 3. requisição"| App
   App -->|"2. caminhos estáticos"| Conn
   Conn -->|"2. lê"| Bucket
+  App -->|"3. key da página"| Cache
+  Cache -.->|"3. cópia guardada"| App
   App -->|"3. outros caminhos"| Fn
   Fn -->|"4. lê"| Replica
-  Fn -->|"4. Cache API"| Cache
   Fn -->|"5. gravação"| Main
   Bucket -.->|"2. asset"| App
-  Cache -.->|"4. cópia guardada"| Fn
   Main -.->|"5. 200, erro dentro"| Fn
   Fn -.->|"3, 6. página ou erro"| App
+  App -.->|"3. cópia a guardar"| Cache
   App -.->|"2, 3, 6. resposta"| User
   Repo ==>|"1. push"| GH
   GH ==>|"1. assets estáticos"| Bucket
@@ -77,12 +78,12 @@ flowchart TD
 
 1. Um push no repositório faz o Azion GitHub App construir o projeto. O build envia os assets estáticos para um bucket do Object Storage e implanta o código de servidor como uma Function.
 2. A requisição de um navegador chega ao Workload, que a encaminha para a Application. As regras dela enviam os caminhos sob `/_next/static/` e os tipos de arquivo estático para o bucket por um Connector, sem executar a Function. A Application entrega o arquivo que o bucket retorna.
-3. Uma regra executa a Function Instance em todos os outros caminhos. A Function renderiza a página, ou responde à rota de API, a cada requisição, e a resposta dela volta pela Application até o navegador.
-4. Para renderizar uma página, a Function lê o banco de dados por uma read replica com `Database.open`, que recebe o nome do banco de dados e nenhum token. A Function renderiza as linhas que recebe. Ela também pode guardar uma resposta com a Cache API do runtime, que uma requisição seguinte encontra só quando o mesmo isolate a executa.
+3. Uma regra aplica uma cache setting aos caminhos das páginas, então o Cache responde a uma página com uma cópia guardada enquanto a cópia é válida. Caso contrário, uma regra executa a Function Instance, que renderiza a página ou responde à rota de API. A resposta volta pela Application até o navegador, e o Cache guarda uma página renderizada para as requisições seguintes.
+4. Para renderizar uma página, a Function lê o banco de dados por uma read replica com `Database.open`, que recebe o nome do banco de dados e nenhum token. A Function renderiza as linhas que recebe.
 5. Uma rota de API que grava envia o statement ao endpoint de query da Azion API, com o personal token que lê de uma variável de ambiente. A instância principal aplica a gravação, e a Azion API responde à Function. Quando um statement falha durante a execução, a chamada ainda responde `200`: os statements anteriores continuam aplicados, a entrada dele carrega `error` e as entradas depois dele são `null`. Quando um statement não é SQL válido, a chamada responde `422`, e nenhum statement é executado.
 6. Quando uma leitura ou uma gravação falha, a Function responde o erro para aquela página ou rota. As requisições pelos assets do build continuam sendo respondidas pelo bucket.
 
-Uma visualização de página executa a Function e lê o banco de dados, a menos que uma entrada da Cache API no mesmo isolate a responda. Por isso, o banco de dados fica dentro do fluxo de requisição e do fluxo de falha, enquanto os assets estáticos não dependem de nenhum dos dois.
+Uma visualização de página que o Cache não consegue responder com uma cópia guardada executa a Function e lê o banco de dados. Por isso, o banco de dados fica dentro do fluxo de requisição e do fluxo de falha, enquanto os assets estáticos não dependem de nenhum dos dois.
 
 ### Recursos da plataforma
 
@@ -91,8 +92,8 @@ Uma visualização de página executa a Function e lê o banco de dados, a menos
 - **KV Store**: guarda sessões, uma opção de design. Ele tem consistência eventual, então a gravação de uma sessão pode levar até 60 segundos para ficar visível em todos os lugares.
 - **Object Storage**: guarda os assets estáticos do build, em um bucket que a Application lê, para que eles sejam entregues sem executar a Function.
 - **Connectors**: um Connector do tipo `storage` lê os assets estáticos no bucket para a Application.
-- **Applications**: uma Application processa todas as requisições, e as regras dela dividem cada requisição por caminho entre o bucket e a Function.
-- **Cache**: guarda as respostas que a Function guarda com a Cache API do runtime. Uma requisição seguinte encontra uma entrada só quando o mesmo isolate a executa, e o `max-age` de uma resposta guardada não expira a entrada.
+- **Applications**: uma Application processa todas as requisições. As regras dela dividem cada requisição por caminho entre o bucket e a Function e aplicam a cache setting aos caminhos das páginas.
+- **Cache**: guarda as páginas que a Function renderiza e responde às requisições repetidas delas sem executar a Function. A cache key padrão carrega o host e o caminho e nenhum cookie. Por isso, uma página que varia por visitante fica fora da regra que aplica a cache setting.
 - **Azion GitHub App**: a integração que constrói o repositório a cada push e implanta os assets estáticos e a Function, para que um commit chegue à produção sem nenhum passo manual.
 
 ### Outros designs para este caso de uso
