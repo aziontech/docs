@@ -170,12 +170,14 @@ const emit = defineEmits<{
 const menuStage = (node: MenuNode): Stage | undefined =>
 	node.stage === 'deprecated' ? undefined : node.stage;
 
-// A page row carries no version or stage tag: the select, the tag beside the page title, and the
-// banner already say them. Only a row that opens a tree, such as KV Store in the root menu, tags it.
+// A page row of API v6 only carries no tag: the select, the tag beside the page title, and the
+// banner already say it. Every other row keeps its version and stage tags.
+const isV6PageRow = (node: MenuNode): boolean =>
+	!node.opensTree && node.ownVersions?.length === 1 && node.ownVersions[0] === 'v6';
 const rowStage = (node: MenuNode): Stage | undefined =>
-	node.opensTree ? menuStage(node) : undefined;
+	isV6PageRow(node) ? undefined : menuStage(node);
 const rowVersions = (node: MenuNode): PlatformVersion[] | undefined =>
-	node.opensTree ? node.ownVersions : undefined;
+	isV6PageRow(node) ? undefined : node.ownVersions;
 
 // Same colours as the stage tag beside the page title: a stage in progress is info, a stage on its way out a warning.
 const STAGE_SEVERITY = {
