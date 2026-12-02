@@ -132,6 +132,71 @@ Every request to the Workload runs `tenant-app`. A new rule takes a few minutes 
 
 ---
 
+## Cache each tenant's response
+
+A cache setting applied by a rule makes Cache store each response the Function builds, under a cache key that carries the hostname. A repeated request to a tenant hostname then answers from that tenant's copy, and no copy answers another hostname. The key carries no cookie, and `tenant-app` builds the same response for every visitor of a tenant, so one copy per path serves them all. The rule leaves the admin path out, so Cache never stores a configuration write.
+
+To create the cache setting, replace `<application-id>` with the ID of the Application. A copy answers for 60 seconds, the shortest Max Age that needs no Application Accelerator:
+
+```bash
+curl --request POST \
+  --url https://api.azion.com/v4/workspace/applications/<application-id>/cache_settings \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Token [TOKEN VALUE]' \
+  --header 'Content-Type: application/json' \
+  --data '{
+  "name": "tenants - 60 seconds",
+  "modules": {
+    "cache": {
+      "behavior": "override",
+      "max_age": 60
+    }
+  }
+}'
+```
+
+The API answers `201` with `state` set to `executed` and the `id` of the cache setting under `data`.
+
+To apply the cache setting to every path except the admin path, create this rule. Replace `<cache-setting-id>` with the `id` the API returned:
+
+```bash
+curl --request POST \
+  --url https://api.azion.com/v4/workspace/applications/<application-id>/request_rules \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Token [TOKEN VALUE]' \
+  --header 'Content-Type: application/json' \
+  --data '{
+  "name": "tenants - cache responses",
+  "active": true,
+  "criteria": [
+    [
+      {
+        "variable": "${uri}",
+        "conditional": "if",
+        "operator": "does_not_start_with",
+        "argument": "/_admin/"
+      }
+    ]
+  ],
+  "behaviors": [
+    {
+      "type": "set_cache_policy",
+      "attributes": {
+        "value": <cache-setting-id>
+      }
+    }
+  ]
+}'
+```
+
+The API answers `202` with `state` set to `pending` and the rule under `data`. The rule can follow the rule that runs `tenant-app`: _Run Function_ does not end the processing, so Cache still stores the response. For the same rule in Azion Console, refer to [Create an application rule](/en/documentation/guides/application-development/getting-started/work-with-rules-engine/).
+
+Once the rule propagates, Cache stores each response of a tenant hostname for 60 seconds, and a path under `/_admin/` is never stored.
+
+The [Run multi-tenant SaaS applications](/en/documentation/use-cases/build-and-run-applications/run-multi-tenant-saas-applications/) use case uses the values of this example.
+
+---
+
 ## Onboard a tenant
 
 Onboarding a tenant is four changes, and none of them is a deployment. The changes are the tenant's rows, its configuration key, its hostname on the Workload, and its DNS record. This section onboards `acme.app.example.com` with the tenant ID `1`.
@@ -238,12 +303,27 @@ Each check requests a tenant hostname or the workload domain:
 
 - **The certificate covers the tenant.** Send `GET https://api.azion.com/v4/workspace/tls/certificates/<certificate-id>`. The certificate reads `active`, because the Workload uses it, and an HTTPS request to each tenant hostname completes its handshake.
 
+- **Each tenant keeps its own cached copy.** Request a tenant hostname a few times with the debug header:
+
+  ```bash
+  curl -s -o /dev/null -D - -H 'Pragma: azion-debug-cache' https://acme.app.example.com/
+  ```
+
+  The first requests can report `MISS`. A later one reports `HIT`, and its headers include the tenant's hostname in the cache key and the 60-second time to live:
+
+  ```text
+  x-cache: HIT from 192.0.2.10 with HTTP/2.0
+  x-cache-key: httpsacme.app.example.com/
+  x-cache-valid: 60
+  ```
+
 A tenant that answers Azion's placeholder `404` page instead of `Unknown tenant` is still waiting for the Workload change to propagate. When the Function does not answer at all, turn on [Debug Rules](/en/documentation/platform/applications/main-settings/#debug-rules) to see which rules ran.
 
 In the [Run multi-tenant SaaS applications](/en/documentation/use-cases/build-and-run-applications/run-multi-tenant-saas-applications/) use case, expect:
 
 - **Each tenant sees only its own data.** A request to `acme.app.example.com` names `Acme` and holds only its rows, and the same request to `globex.app.example.com` holds none of Acme's projects.
 - **An unknown hostname gets nothing.** A request to the workload domain answers `404`.
+- **Each tenant answers from its own cached copy.** A repeated request to a tenant hostname reports `x-cache: HIT`, and its `x-cache-key` carries that hostname.
 
 ---
 
