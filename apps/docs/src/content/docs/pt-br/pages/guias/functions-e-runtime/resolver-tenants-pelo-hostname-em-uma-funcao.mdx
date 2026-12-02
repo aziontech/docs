@@ -132,6 +132,71 @@ Toda requisição ao Workload executa `tenant-app`. Uma regra nova leva alguns m
 
 ---
 
+## Armazene em cache a resposta de cada tenant
+
+Uma cache setting aplicada por uma regra faz o Cache guardar cada resposta que a Function monta, sob uma cache key que carrega o hostname. Uma requisição repetida a um hostname de tenant passa a ser respondida pela cópia desse tenant, e nenhuma cópia responde outro hostname. A key não carrega cookie, e a `tenant-app` monta a mesma resposta para todo visitante de um tenant, então uma cópia por caminho atende a todos. A regra deixa o caminho de administração de fora, então o Cache nunca guarda uma escrita de configuração.
+
+Para criar a cache setting, substitua `<application-id>` pelo ID da Application. Uma cópia responde por 60 segundos, o menor Max Age que dispensa o Application Accelerator:
+
+```bash
+curl --request POST \
+  --url https://api.azion.com/v4/workspace/applications/<application-id>/cache_settings \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Token [TOKEN VALUE]' \
+  --header 'Content-Type: application/json' \
+  --data '{
+  "name": "tenants - 60 seconds",
+  "modules": {
+    "cache": {
+      "behavior": "override",
+      "max_age": 60
+    }
+  }
+}'
+```
+
+A API responde `201` com `state` igual a `executed` e o `id` da cache setting em `data`.
+
+Para aplicar a cache setting a todos os caminhos, exceto o de administração, crie esta regra. Substitua `<cache-setting-id>` pelo `id` que a API retornou:
+
+```bash
+curl --request POST \
+  --url https://api.azion.com/v4/workspace/applications/<application-id>/request_rules \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Token [TOKEN VALUE]' \
+  --header 'Content-Type: application/json' \
+  --data '{
+  "name": "tenants - cache responses",
+  "active": true,
+  "criteria": [
+    [
+      {
+        "variable": "${uri}",
+        "conditional": "if",
+        "operator": "does_not_start_with",
+        "argument": "/_admin/"
+      }
+    ]
+  ],
+  "behaviors": [
+    {
+      "type": "set_cache_policy",
+      "attributes": {
+        "value": <cache-setting-id>
+      }
+    }
+  ]
+}'
+```
+
+A API responde `202` com `state` igual a `pending` e a regra em `data`. A regra pode vir depois da regra que executa `tenant-app`: o _Run Function_ não encerra o processamento, então o Cache ainda guarda a resposta. Para criar a mesma regra no Azion Console, consulte [Crie uma regra de aplicação](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/primeiros-passos/trabalhar-com-rules-engine/).
+
+Depois que a regra se propaga, o Cache guarda cada resposta de um hostname de tenant por 60 segundos, e um caminho sob `/_admin/` nunca é guardado.
+
+O caso de uso [Executar aplicações SaaS multi-tenant](/pt-br/documentacao/casos-de-uso/construir-e-executar-aplicacoes/executar-aplicacoes-saas-multi-tenant/) usa os valores deste exemplo.
+
+---
+
 ## Faça o onboarding de um tenant
 
 Fazer o onboarding de um tenant são quatro mudanças, e nenhuma delas é um deployment. As mudanças são as linhas do tenant, a key de configuração dele, o hostname dele no Workload e o registro DNS dele. Esta seção faz o onboarding de `acme.app.example.com` com o ID de tenant `1`.
@@ -238,12 +303,27 @@ Cada verificação requisita um hostname de tenant ou o domínio do workload:
 
 - **O certificado cobre o tenant.** Envie `GET https://api.azion.com/v4/workspace/tls/certificates/<certificate-id>`. O certificado fica `active`, porque o Workload o usa, e uma requisição HTTPS a cada hostname de tenant conclui o handshake.
 
+- **Cada tenant mantém a própria cópia em cache.** Requisite um hostname de tenant algumas vezes com o header de debug:
+
+  ```bash
+  curl -s -o /dev/null -D - -H 'Pragma: azion-debug-cache' https://acme.app.example.com/
+  ```
+
+  As primeiras requisições podem relatar `MISS`. Uma requisição posterior relata `HIT`, e os headers dela trazem o hostname do tenant na cache key e o tempo de vida de 60 segundos:
+
+  ```text
+  x-cache: HIT from 192.0.2.10 with HTTP/2.0
+  x-cache-key: httpsacme.app.example.com/
+  x-cache-valid: 60
+  ```
+
 Um tenant que responde a página `404` padrão da Azion em vez de `Unknown tenant` ainda está esperando a mudança no Workload se propagar. Quando a Function não responder de forma alguma, ative [Debug Rules](/pt-br/documentacao/plataforma/applications/main-settings/#debug-rules) para ver quais regras foram executadas.
 
 No caso de uso [Executar aplicações SaaS multi-tenant](/pt-br/documentacao/casos-de-uso/construir-e-executar-aplicacoes/executar-aplicacoes-saas-multi-tenant/), espere:
 
 - **Cada tenant vê só os próprios dados.** Uma requisição para `acme.app.example.com` indica `Acme` e traz só as linhas dele, e a mesma requisição para `globex.app.example.com` não traz nenhum projeto da Acme.
 - **Um hostname desconhecido não recebe nada.** Uma requisição ao domínio do workload responde `404`.
+- **Cada tenant responde pela própria cópia em cache.** Uma requisição repetida a um hostname de tenant relata `x-cache: HIT`, e o `x-cache-key` dela carrega esse hostname.
 
 ---
 
