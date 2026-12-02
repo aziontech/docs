@@ -19,6 +19,7 @@ import {
 	VERSION_IDS,
 	coversListedVersions,
 	isListedVersion,
+	declaredVersionsOf,
 	shownVersion,
 } from './versions';
 
@@ -416,6 +417,12 @@ describe('platform versions', () => {
 		expect(row('Reference', 1).versions).toEqual(['v6']);
 		expect(row('Reference', 1).href).toBe('https://api.example.com/v6');
 		expect(navNode.safeParse({ page: 'apps', versions: ['v6'] }).success).toBe(false);
+	});
+
+	test('only a page that declares its versions hands them to the menu', () => {
+		expect(declaredVersionsOf({ versions: ['v4', 'v6'], declared: true })).toEqual(['v4', 'v6']);
+		expect(declaredVersionsOf({ versions: ['v4', 'v3'], declared: false })).toBeUndefined();
+		expect(declaredVersionsOf(null)).toBeUndefined();
 	});
 
 	test('a hidden v6 row stands in for the visible v4 row', () => {

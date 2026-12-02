@@ -85,6 +85,13 @@ export function pageVersionOf(
 	return availability?.versions.length === 1 ? availability.versions[0] : undefined;
 }
 
+/** The versions a page declares, or undefined when it declares none and the menu keeps the choice. */
+export function declaredVersionsOf(
+	availability: Pick<PageAvailability, 'versions' | 'declared'> | null | undefined
+): PlatformVersion[] | undefined {
+	return availability?.declared ? [...availability.versions] : undefined;
+}
+
 /** The version the select shows: the choice if the page covers it, else current, else the newest covered. */
 export function shownVersion(
 	chosen: PlatformVersion,

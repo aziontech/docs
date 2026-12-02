@@ -84,6 +84,7 @@ import {
 	CURRENT_VERSION,
 	PLATFORM_VERSIONS,
 	isListedVersion,
+	declaredVersionsOf,
 	pageVersionOf,
 	shownVersion,
 	type PageAvailability,
@@ -114,7 +115,10 @@ const props = withDefaults(defineProps<Props>(), {
 });
 
 // The page defines the context: on a single-version page the select shows that version.
-const { version, setVersion } = usePlatformVersion(pageVersionOf(props.availability));
+const { version, setVersion } = usePlatformVersion(
+	pageVersionOf(props.availability),
+	declaredVersionsOf(props.availability)
+);
 
 // What the page is about: the reader's choice when the page covers it, else the page's own version.
 // On a page with no v6, the select shows v4 while the choice, and the menu, stay on v6.

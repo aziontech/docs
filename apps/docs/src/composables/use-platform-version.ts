@@ -5,6 +5,7 @@ import {
 	VERSION_PARAM,
 	VERSION_STORAGE_KEY,
 	isListedVersion,
+	shownVersion,
 	type PlatformVersion,
 } from '~/nav/versions';
 
@@ -76,8 +77,14 @@ function applyPageVersion(version: PlatformVersion): void {
 	reflect(version);
 }
 
-/** @param pageVersion The single version the page covers, when it covers only one. */
-export function usePlatformVersion(pageVersion?: PlatformVersion): UsePlatformVersionReturn {
+/**
+ * @param pageVersion The single version the page covers, when it covers only one.
+ * @param declared The versions the page declares: a stored choice outside them shows one they hold.
+ */
+export function usePlatformVersion(
+	pageVersion?: PlatformVersion,
+	declared?: readonly PlatformVersion[]
+): UsePlatformVersionReturn {
 	// The server never touches the singleton, which would leak between requests.
 	if (typeof window === 'undefined') {
 		return {
@@ -95,7 +102,7 @@ export function usePlatformVersion(pageVersion?: PlatformVersion): UsePlatformVe
 		if (!restored) {
 			restored = true;
 			const stored = readStored();
-			if (stored) current.value = stored;
+			if (stored) current.value = declared?.length ? shownVersion(stored, declared) : stored;
 		}
 		clearParam();
 		reflect(current.value);
