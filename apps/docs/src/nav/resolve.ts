@@ -17,6 +17,7 @@ import {
 	VERSION_IDS,
 	coversListedVersions,
 	sortVersions,
+	withCurrentFallback,
 	type PageAvailability,
 	type PlatformVersion,
 	type Stage,
@@ -492,6 +493,13 @@ function toMenuNodes(
 
 		const opensTree = openedTree(data, node, href, ctx);
 		const versionHrefs = href && !external ? rowVersionHrefs(data, node, lang, owner) : undefined;
+		// A page row also serves the opt-in versions it has no page of its own in; a link keeps its own.
+		const served =
+			versions && (node.page || node.tree)
+				? withCurrentFallback(versions, (version) =>
+						Boolean((versionHrefs ?? rowVersionHrefs(data, node, lang, owner))?.[version])
+					)
+				: versions;
 
 		if (children?.length) {
 			if (href && !node.landing) {
@@ -502,7 +510,7 @@ function toMenuNodes(
 					target: external ? '_blank' : '_self',
 					tagValue,
 					opensTree,
-					...(versions && { versions }),
+					...(served && { versions: served }),
 					...(ownVersions && { ownVersions }),
 					...(stage && { stage }),
 					...(versionHrefs && { versionHrefs }),
@@ -513,7 +521,7 @@ function toMenuNodes(
 				label,
 				icon: node.icon,
 				children,
-				...(versions && { versions }),
+				...(served && { versions: served }),
 				...(ownVersions && { ownVersions }),
 				...(stage && { stage }),
 			});
@@ -528,7 +536,7 @@ function toMenuNodes(
 			target: external ? '_blank' : '_self',
 			tagValue,
 			opensTree,
-			...(versions && { versions }),
+			...(served && { versions: served }),
 			...(ownVersions && { ownVersions }),
 			...(stage && { stage }),
 			...(versionHrefs && { versionHrefs }),
@@ -949,6 +957,7 @@ export function resolvePageAvailability(
 
 	return {
 		versions,
+		serves: withCurrentFallback(versions, (version) => Boolean(counterparts[version])),
 		declared: declaredVersions !== undefined,
 		...(stage && { stage }),
 		counterparts,

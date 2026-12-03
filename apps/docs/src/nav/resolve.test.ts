@@ -21,6 +21,7 @@ import {
 	coversListedVersions,
 	isListedVersion,
 	declaredVersionsOf,
+	pageVersionOf,
 	shownVersion,
 } from './versions';
 
@@ -403,9 +404,35 @@ describe('platform versions', () => {
 		expect(coversListedVersions(['v4'])).toBe(false);
 	});
 
-	test('a page of v3 and v4 is restricted once v6 is listed, with no version tag', () => {
-		expect(row('Certs').versions).toEqual(['v4', 'v3']);
+	test('a page of v3 and v4 with no v6 page of its own also shows in the v6 menu, with no version tag', () => {
+		expect(row('Certs').versions).toEqual(['v6', 'v4', 'v3']);
 		expect(row('Certs').ownVersions).toBeUndefined();
+	});
+
+	test('a row whose page has a v6 page of its own stays out of the v6 menu, where its v6 row stands in', () => {
+		expect(row('Apps', 0).versions).toEqual(['v4']);
+		expect(row('Legacy').versions).toEqual(['v3']);
+	});
+
+	test('a page of the current version serves the v6 reader unless it has a v6 page of its own', () => {
+		const at = (path: string) => resolvePageAvailability(nav, buildNavIndex(nav, 'en'), path, 'en');
+		expect(at('/en/documentation/product/certs/').versions).toEqual(['v4', 'v3']);
+		expect(at('/en/documentation/product/certs/').serves).toEqual(['v6', 'v4', 'v3']);
+		expect(at('/en/documentation/product/').serves).toEqual(['v6', 'v4', 'v3']);
+		expect(at('/en/documentation/product/apps/').serves).toEqual(['v4']);
+		expect(at('/en/documentation/product/apps/v6/').serves).toEqual(['v6']);
+		expect(at('/en/documentation/product/legacy/').serves).toEqual(['v3']);
+	});
+
+	test('a page that serves v6 through the current version does not define the version', () => {
+		expect(pageVersionOf({ versions: ['v4'], serves: ['v6', 'v4'] })).toBeUndefined();
+		expect(pageVersionOf({ versions: ['v4'], serves: ['v4'] })).toBe('v4');
+		expect(pageVersionOf({ versions: ['v6'], serves: ['v6'] })).toBe('v6');
+		expect(declaredVersionsOf({ versions: ['v4'], serves: ['v6', 'v4'], declared: true })).toEqual([
+			'v6',
+			'v4',
+		]);
+		expect(shownVersion('v6', ['v6', 'v4', 'v3'])).toBe('v6');
 	});
 
 	test('a page of the current version and an older one carries no version tag', () => {

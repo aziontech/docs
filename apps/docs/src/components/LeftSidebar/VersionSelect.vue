@@ -120,9 +120,9 @@ const { version, setVersion } = usePlatformVersion(
 	declaredVersionsOf(props.availability)
 );
 
-// What the page is about: the reader's choice when the page covers it, else the page's own version.
-// On a page with no v6, the select shows v4 while the choice, and the menu, stay on v6.
-const shown = computed(() => shownVersion(version.value, props.availability.versions));
+// What the page is about: the reader's choice when the page serves it, else the page's own version.
+// A v4 page with no v6 page of its own serves v6 too; one with a v6 page shows v4 while the choice stays on v6.
+const shown = computed(() => shownVersion(version.value, props.availability.serves));
 
 const triggerRef = ref<HTMLElement | null>(null);
 
@@ -168,14 +168,14 @@ function onDropdownSelect(_event: MouseEvent | KeyboardEvent, value: string | nu
 }
 
 /**
- * Keeps the page when it applies to the chosen version, else goes to its equivalent or the version's
+ * Keeps the page when it serves the chosen version, else goes to its equivalent or the version's
  * home. The choice is stored first, even when it is the version the page already shows.
  */
 function onSelect(next: unknown) {
 	if (!isListedVersion(next)) return;
 	setVersion(next);
 	const page = props.availability;
-	if (page.versions.includes(next)) return;
+	if (page.serves.includes(next)) return;
 	const target = page.counterparts[next]?.href ?? page.homes[next];
 	if (target) window.location.assign(target);
 }

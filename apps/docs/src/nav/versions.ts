@@ -37,6 +37,26 @@ export const DEFAULT_VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.filter(
 	(version) => !('optIn' in version) || !version.optIn
 ).map((version) => version.id);
 
+/** The opt-in versions: a page covers one only when it declares it. */
+export const OPT_IN_VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.filter(
+	(version) => 'optIn' in version && version.optIn
+).map((version) => version.id);
+
+/**
+ * The versions a page serves: the ones it covers, plus each opt-in version it has no page of its
+ * own in, when it covers the current version. The reader of that version reads the current page.
+ */
+export function withCurrentFallback(
+	versions: readonly PlatformVersion[],
+	hasOwnPage: (version: PlatformVersion) => boolean
+): PlatformVersion[] {
+	if (!versions.includes(CURRENT_VERSION)) return [...versions];
+	const fallback = OPT_IN_VERSION_IDS.filter(
+		(version) => !versions.includes(version) && !hasOwnPage(version)
+	);
+	return sortVersions([...versions, ...fallback]);
+}
+
 /** The versions a reader can choose: the select lists them, and a stored choice or `?api=` must be one. */
 export const LISTED_VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.filter(
 	(version) => !('listed' in version) || version.listed
@@ -46,6 +66,8 @@ export const LISTED_VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.filter(
 export interface PageAvailability {
 	/** Every compatible version, in the order of PLATFORM_VERSIONS. */
 	versions: PlatformVersion[];
+	/** The versions the page serves: `versions`, plus each opt-in version that reads it in place of a page of its own. */
+	serves: PlatformVersion[];
 	/** Whether the page or its tree declares its versions; else they are DEFAULT_VERSION_IDS. */
 	declared: boolean;
 	/** The page's own stage, else its tree's. */
@@ -78,18 +100,23 @@ export function sortVersions(versions: readonly PlatformVersion[]): PlatformVers
 	return VERSION_IDS.filter((id) => versions.includes(id));
 }
 
-/** The one version a page covers, or undefined when it covers several: such a page defines the context. */
+/** The one version a page serves, or undefined when it serves several: such a page defines the context. */
 export function pageVersionOf(
-	availability: { versions: readonly PlatformVersion[] } | null | undefined
+	availability:
+		{ versions: readonly PlatformVersion[]; serves?: readonly PlatformVersion[] } | null | undefined
 ): PlatformVersion | undefined {
-	return availability?.versions.length === 1 ? availability.versions[0] : undefined;
+	const served = availability?.serves ?? availability?.versions;
+	return served?.length === 1 ? served[0] : undefined;
 }
 
 /** The versions a page declares, or undefined when it declares none and the menu keeps the choice. */
 export function declaredVersionsOf(
-	availability: Pick<PageAvailability, 'versions' | 'declared'> | null | undefined
+	availability:
+		| (Pick<PageAvailability, 'versions' | 'declared'> & { serves?: readonly PlatformVersion[] })
+		| null
+		| undefined
 ): PlatformVersion[] | undefined {
-	return availability?.declared ? [...availability.versions] : undefined;
+	return availability?.declared ? [...(availability.serves ?? availability.versions)] : undefined;
 }
 
 /** The version the select shows: the choice if the page covers it, else current, else the newest covered. */
