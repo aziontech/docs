@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.10.1](https://github.com/aziontech/docs/compare/docs-v2.10.0...docs-v2.10.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **api:** keep the API quickstart to the API only ([#2758](https://github.com/aziontech/docs/issues/2758)) ([0f305a4](https://github.com/aziontech/docs/commit/0f305a41bb60a7df915b34085ab6a7c86ded0740))
+
 ## [2.10.0](https://github.com/aziontech/docs/compare/docs-v2.9.0...docs-v2.10.0) (2026-12-03)
 
 
