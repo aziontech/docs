@@ -1,5 +1,48 @@
 # Changelog
 
+## [2.10.0](https://github.com/aziontech/docs/compare/docs-v2.9.0...docs-v2.10.0) (2026-12-03)
+
+
+### Features
+
+* **api:** add the API v6 page of Azion API ([#2749](https://github.com/aziontech/docs/issues/2749)) ([16543f8](https://github.com/aziontech/docs/commit/16543f8d1d2bce22da422603077d6a0937cca483))
+* **guides:** add a how-to that reads a Function and its Function Instances with the API ([#2747](https://github.com/aziontech/docs/issues/2747)) ([0d5f0e2](https://github.com/aziontech/docs/commit/0d5f0e2f2ce9a8028b9c731a4c88f39e40d76db1))
+
+
+### Bug Fixes
+
+* **ai-inference:** fill the catalog gaps and add model responses from live calls ([#2735](https://github.com/aziontech/docs/issues/2735)) ([8d3970e](https://github.com/aziontech/docs/commit/8d3970e6977eab8ddb0521e6feb88ce0ebd62766))
+* **api:** correct the API v6 pages against the live API ([#2754](https://github.com/aziontech/docs/issues/2754)) ([e164fec](https://github.com/aziontech/docs/commit/e164fec0a65598437519482c170e7603121c1b23))
+* **connectors:** use the current + Connector label of Azion Console ([#2745](https://github.com/aziontech/docs/issues/2745)) ([d91c7d2](https://github.com/aziontech/docs/commit/d91c7d2b993611603204652f7c15b35c8a89ae82))
+* **devtools:** test the open devtools questions against the product and correct the pages ([#2733](https://github.com/aziontech/docs/issues/2733)) ([cf6c4dd](https://github.com/aziontech/docs/commit/cf6c4dd26832edf02ec28ec1713788b36de6ffa2))
+* **docs:** correct contradictions with tested product behavior across 21 pages ([#2728](https://github.com/aziontech/docs/issues/2728)) ([218d50f](https://github.com/aziontech/docs/commit/218d50f1a150e6f023d61f449c64b882dcb8ec0b))
+* **docs:** test the round 2 product questions and correct the pages ([#2729](https://github.com/aziontech/docs/issues/2729)) ([bf3ead8](https://github.com/aziontech/docs/commit/bf3ead8cf28e4be606393eca882bf5e3ca0c6712))
+* **functions:** test the Functions section against the product and correct the pages ([#2756](https://github.com/aziontech/docs/issues/2756)) ([e1a9a9e](https://github.com/aziontech/docs/commit/e1a9a9e50c38b3ed4421534b9003100d0b181a92))
+* **graphql:** add the missing Applications usage queries and give computeTime in seconds ([#2739](https://github.com/aziontech/docs/issues/2739)) ([f30e040](https://github.com/aziontech/docs/commit/f30e040c0549a6a65420f1a9ed16ba01d1815b60))
+* **kv-store:** test the KV Store section against the product and correct the pages ([#2748](https://github.com/aziontech/docs/issues/2748)) ([09c0878](https://github.com/aziontech/docs/commit/09c0878e1ac6125fd7a4afc99425a2ecbf4eb919))
+* **marketplace:** correct integration arguments, install flow and template versions from tests ([#2730](https://github.com/aziontech/docs/issues/2730)) ([f341d1f](https://github.com/aziontech/docs/commit/f341d1f24cee2c2d77c2854332a0431e3315135f))
+* **marketplace:** review the Marketplace section and its guides against the Console ([#2755](https://github.com/aziontech/docs/issues/2755)) ([6952f1a](https://github.com/aziontech/docs/commit/6952f1a6a6dde680d580ddbfa71e85934a528fc3))
+* **nav:** move Pricing and Changelog to the section level in Edge Pulse, Real-Time Events, and Real-Time Metrics ([#2725](https://github.com/aziontech/docs/issues/2725)) ([398d8ec](https://github.com/aziontech/docs/commit/398d8ecf0b5cd6ee5313315b605bcba44b257640))
+* **sql-database:** test the SQL Database section against the product and correct the pages ([#2726](https://github.com/aziontech/docs/issues/2726)) ([011ff9c](https://github.com/aziontech/docs/commit/011ff9c99f1aac2fe7681c0dfae3dd40bdc44047))
+* **support:** match the ticket form and the Console help path to what they show today ([#2731](https://github.com/aziontech/docs/issues/2731)) ([68bd546](https://github.com/aziontech/docs/commit/68bd546f32bef7d4bcbe3926702e961b953e116b))
+* **tutorials:** match two Console labels in the Cache tutorial to what the Console shows ([#2738](https://github.com/aziontech/docs/issues/2738)) ([5386adb](https://github.com/aziontech/docs/commit/5386adbad70effd9f33e6423481c0662f68184ed))
+* **use-cases:** align propagation times with the Firewall table ([#2746](https://github.com/aziontech/docs/issues/2746)) ([3dad06b](https://github.com/aziontech/docs/commit/3dad06b3c89d668db5a84a67ccbd125d85bab37e))
+* **use-cases:** review the Use Cases section against main and the reference pages ([#2752](https://github.com/aziontech/docs/issues/2752)) ([f9c18b0](https://github.com/aziontech/docs/commit/f9c18b09e446d3e8c4da252c3bad4c51b8eaf1ba))
+* **versions:** remove the version notices that the version select replaces ([#2724](https://github.com/aziontech/docs/issues/2724)) ([2579bbf](https://github.com/aziontech/docs/commit/2579bbfb9b0d8652cf70000d9a89d7a53a58e1e0))
+
+
+### Documentation
+
+* **architectures:** rewrite twelve reference architectures, add the tool-calling agent, and place architectures under Use Cases ([#2734](https://github.com/aziontech/docs/issues/2734)) ([d7c1256](https://github.com/aziontech/docs/commit/d7c125667a2583293cb9410acf009b6141fcbc9a))
+* **devtools:** update the pages that the November 2026 releases changed ([#2751](https://github.com/aziontech/docs/issues/2751)) ([3b60278](https://github.com/aziontech/docs/commit/3b60278992527a2715a95925aa12f825840d2a7b))
+* **marketplace:** align the templates reference with the catalog and drop the edge prefix from template guides ([#2741](https://github.com/aziontech/docs/issues/2741)) ([872cfd8](https://github.com/aziontech/docs/commit/872cfd8a1d80647cef19cd118e6566a7035e8215))
+* **orchestrator:** update the CLI version and headings on the run-scripts guides ([#2740](https://github.com/aziontech/docs/issues/2740)) ([c5bc51a](https://github.com/aziontech/docs/commit/c5bc51a382817bf6bcc080cb8c894252a9a93e3c))
+* **release-notes:** add the November 2026 releases of Azion CLI, Terraform Provider, DevTools, and Azion Console ([#2750](https://github.com/aziontech/docs/issues/2750)) ([d8c4a16](https://github.com/aziontech/docs/commit/d8c4a1669869d455ef8d163c1110c9c2b74948bc))
+* **release-notes:** add the November 27, 2026 preview of API v6 ([#2753](https://github.com/aziontech/docs/issues/2753)) ([3d20a69](https://github.com/aziontech/docs/commit/3d20a6980b8a860aff962ebe30a6cd63fb0b3955))
+* **runtime:** reshape the handler and AI references and correct ctx.args in bundled code ([#2742](https://github.com/aziontech/docs/issues/2742)) ([77d9295](https://github.com/aziontech/docs/commit/77d9295b05d35b7384349f24f9e1fac2aec1ce06))
+* **style-guide:** add the JSON Lines rule in Portuguese and align the alternatives rule ([#2743](https://github.com/aziontech/docs/issues/2743)) ([6893403](https://github.com/aziontech/docs/commit/6893403bc555756167c8f2484536e8af730163e6))
+* **terminology:** finish retiring Edge Node, module, and add-on ([#2732](https://github.com/aziontech/docs/issues/2732)) ([fd48b2e](https://github.com/aziontech/docs/commit/fd48b2e27bc1ed831e3699d095af3d20cd43c776))
+
 ## [2.9.0](https://github.com/aziontech/docs/compare/docs-v2.8.0...docs-v2.9.0) (2026-11-30)
 
 
