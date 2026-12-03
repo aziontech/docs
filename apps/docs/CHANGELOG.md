@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.10.2](https://github.com/aziontech/docs/compare/docs-v2.10.1...docs-v2.10.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **support:** review the Support section against the Terms of Service and the Support page ([#2761](https://github.com/aziontech/docs/issues/2761)) ([eb7c3b5](https://github.com/aziontech/docs/commit/eb7c3b5fff1d0399db2e3e642fe7abe6d9efc4cc))
+
 ## [2.10.1](https://github.com/aziontech/docs/compare/docs-v2.10.0...docs-v2.10.1) (2026-12-03)
 
 
