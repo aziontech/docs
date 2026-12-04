@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.10.3](https://github.com/aziontech/docs/compare/docs-v2.10.2...docs-v2.10.3) (2026-12-04)
+
+
+### Documentation
+
+* **aeo:** link the image use case and add a SIEM endpoint table ([#2764](https://github.com/aziontech/docs/issues/2764)) ([268ed4a](https://github.com/aziontech/docs/commit/268ed4adfd2566e0b8b1b7ec29a1de075d9568ff))
+* **cli:** put the install command first on the CLI overview ([#2766](https://github.com/aziontech/docs/issues/2766)) ([1aa3be7](https://github.com/aziontech/docs/commit/1aa3be77fe3ba7b05fe710345fc28476c9503f51))
+* **style-guide:** show the install first and open on the kind of tool on developer-tool Overviews ([#2767](https://github.com/aziontech/docs/issues/2767)) ([c6e5cc7](https://github.com/aziontech/docs/commit/c6e5cc7b3508c7ec9239aaed4292a376f492b07d))
+
 ## [2.10.2](https://github.com/aziontech/docs/compare/docs-v2.10.1...docs-v2.10.2) (2026-12-03)
 
 
