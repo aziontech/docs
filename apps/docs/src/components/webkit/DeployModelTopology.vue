@@ -7,9 +7,6 @@
 		:aria-label="content.ariaLabel"
 		class="m-0 flex flex-col items-center rounded-(--shape-card) border border-(--border-default) bg-(--bg-surface-raised) p-(--spacing-md)"
 	>
-		<!-- The lines are the platform topology's connectors turned vertical: a 1px dashed stroke
-		     in the accent color whose dashes march along the line, still for a reader who asks
-		     for reduced motion. Each line runs in the direction the diagram reads. -->
 		<template v-for="step in content.entry" :key="step.card.id">
 			<div
 				v-if="step.via"
@@ -40,8 +37,6 @@
 			/>
 		</template>
 
-		<!-- The Workload splits into one lane per binding: a line down to the bar, then the bar from
-		     the middle out to the center of each lane, drawn half by half. -->
 		<div class="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-(--spacing-xs)">
 			<span aria-hidden="true" />
 			<svg aria-hidden="true" class="block h-(--spacing-lg) w-px overflow-visible">
@@ -141,9 +136,9 @@ import type { Lang } from '~/data/docs-home/types';
 defineOptions({ name: 'DeployModelTopology', inheritAttrs: false });
 
 interface Props {
-	/** Language of the copy; it also selects the permalinks the cards link to. */
+	/** Language of the copy and of the pages the cards link to. */
 	lang?: Lang;
-	/** Ids of the cards whose body starts open; every card opens and closes on its own. */
+	/** Ids of the cards whose body starts open. */
 	defaultOpen?: string[];
 }
 
@@ -153,7 +148,6 @@ const props = withDefaults(defineProps<Props>(), {
 });
 
 const emit = defineEmits<{
-	/** A card header was activated; the subject is the card's resource. */
 	'card-toggle': [event: MouseEvent, card: TopologyCard];
 }>();
 

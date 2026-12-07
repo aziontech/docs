@@ -121,7 +121,6 @@ const { version, setVersion } = usePlatformVersion(
 );
 
 // What the page is about: the reader's choice when the page serves it, else the page's own version.
-// A v4 page with no v6 page of its own serves v6 too; one with a v6 page shows v4 while the choice stays on v6.
 const shown = computed(() => shownVersion(version.value, props.availability.serves));
 
 const triggerRef = ref<HTMLElement | null>(null);

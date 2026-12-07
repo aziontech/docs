@@ -1,8 +1,4 @@
 <template>
-	<!-- One resource of the diagram, drawn like the cards of the platform topology: the header
-	     opens a body in place, and the detail row stays visible. A card with nothing to open has
-	     a plain header. A card that carries traffic takes the primary border, and a card of the
-	     alternative binding takes a dashed one. -->
 	<div
 		v-bind="$attrs"
 		:data-testid="testId"
@@ -113,11 +109,11 @@ import type { TopologyCard } from '~/data/deploy-model-topology';
 defineOptions({ name: 'DeployModelTopologyCard', inheritAttrs: false });
 
 interface Props {
-	/** The resource this card stands for. */
+	/** The resource the card stands for. */
 	card: TopologyCard;
-	/** Label of the link to the card's reference page. */
+	/** Label of the link to the reference page of the card. */
 	referenceLabel: string;
-	/** Id prefix of the header and the body, so the pair stays unique per diagram. */
+	/** Prefix of the ids of the header and the body, unique per diagram. */
 	idPrefix: string;
 	/** Draws the border dashed, for a card of the alternative binding. */
 	dashed?: boolean;
@@ -125,11 +121,10 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), { dashed: false });
 
-/** Whether the body is open; the diagram seeds it and every card toggles on its own. */
+/** Whether the body of the card is open. */
 const open = defineModel<boolean>('open', { default: false });
 
 const emit = defineEmits<{
-	/** The header was activated; the subject is the card's resource. */
 	'card-toggle': [event: MouseEvent, card: TopologyCard];
 }>();
 
@@ -141,7 +136,6 @@ const testId = computed(
 );
 const triggerId = computed(() => `${props.idPrefix}-${props.card.id}-trigger`);
 const bodyId = computed(() => `${props.idPrefix}-${props.card.id}-body`);
-/** A card opens only when it has versions to show or a reference to link. */
 const expandable = computed(() =>
 	Boolean(props.card.rows?.length || props.card.dependencies?.length || props.card.href)
 );
