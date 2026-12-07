@@ -13,6 +13,7 @@ import type {
 import {
 	CURRENT_VERSION,
 	DEFAULT_VERSION_IDS,
+	OPT_IN_VERSION_IDS,
 	PLATFORM_VERSIONS,
 	VERSION_IDS,
 	coversListedVersions,
@@ -1044,18 +1045,46 @@ export function resolveNeighbours(
 			nodeId: entry.nodeId,
 			text: nodeLabel(data, entry.node, lang),
 			link: pageHref(data, entry.node.page!, lang),
+			serves: rowServes(data, entry.node, lang, tree),
 		}))
-		.filter((leaf): leaf is Neighbour & { nodeId: string } => Boolean(leaf.link));
+		.filter((leaf): leaf is Neighbour & { nodeId: string; serves: PlatformVersion[] | undefined } =>
+			Boolean(leaf.link)
+		);
 
 	const at = leaves.findIndex((leaf) => leaf.nodeId === location.nodeId);
 	if (at === -1) return {};
 
-	const pick = (index: number) =>
-		index >= 0 && index < leaves.length
-			? { text: leaves[index].text, link: leaves[index].link }
-			: undefined;
+	const own = leaves[at].serves;
+	const readsCurrent = !own || own.includes(CURRENT_VERSION);
+	const readable = (leaf: (typeof leaves)[number]) =>
+		!leaf.serves ||
+		(readsCurrent
+			? !leaf.serves.every((version) => OPT_IN_VERSION_IDS.includes(version))
+			: own.every((version) => leaf.serves!.includes(version)));
+	const pick = (leaf: (typeof leaves)[number] | undefined) =>
+		leaf ? { text: leaf.text, link: leaf.link } : undefined;
 
-	return { previous: pick(at - 1), next: pick(at + 1) };
+	return {
+		previous: pick(leaves.slice(0, at).filter(readable).at(-1)),
+		next: pick(leaves.slice(at + 1).find(readable)),
+	};
+}
+
+function rowServes(
+	data: NavData,
+	node: NavNode,
+	lang: Lang,
+	owner: NavTree
+): PlatformVersion[] | undefined {
+	const versions = nodeVersions(data, node, lang, owner);
+	return (
+		versions &&
+		withCurrentFallback(
+			versions,
+			(version) => Boolean(rowVersionHrefs(data, node, lang, owner)?.[version]),
+			owner.versions
+		)
+	);
 }
 
 export function buildDirectory(

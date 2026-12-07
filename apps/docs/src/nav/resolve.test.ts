@@ -476,6 +476,27 @@ describe('platform versions', () => {
 		expect(row('Environments').ownVersions).toEqual(['v6']);
 	});
 
+	test('previous and next skip a page of v6 only on a page of the current version', () => {
+		const step = (path: string) => resolveNeighbours(nav, buildNavIndex(nav, 'en'), path, 'en');
+		expect(step('/en/documentation/product/apps/').next?.link).toBe(
+			'/en/documentation/product/certs/'
+		);
+		expect(step('/en/documentation/product/certs/').previous?.link).toBe(
+			'/en/documentation/product/apps/'
+		);
+	});
+
+	test('previous and next of a page of v6 only reach the pages that serve v6', () => {
+		const step = resolveNeighbours(
+			nav,
+			buildNavIndex(nav, 'en'),
+			'/en/documentation/product/environments/',
+			'en'
+		);
+		expect(step.previous?.link).toBe('/en/documentation/product/');
+		expect(step.next?.link).toBe('/en/documentation/product/certs/');
+	});
+
 	test('the availability of a v6 page names its v4 counterpart', () => {
 		const availability = resolvePageAvailability(
 			nav,
@@ -522,7 +543,6 @@ describe('platform versions', () => {
 		expect(shownVersion('v4', ['v6'])).toBe('v6');
 		expect(shownVersion('v4', ['v4', 'v3'])).toBe('v4');
 	});
-});
 
 	describe('a page that leaves out a version its tree declares', () => {
 		const toolPages: PageIndex = new Map([
@@ -573,3 +593,4 @@ describe('platform versions', () => {
 			expect(toolRow('Config')?.versions).toEqual(['v4']);
 		});
 	});
+});
