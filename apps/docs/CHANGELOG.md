@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.11.0](https://github.com/aziontech/docs/compare/docs-v2.10.3...docs-v2.11.0) (2026-12-07)
+
+
+### Features
+
+* **fundamentals:** add the API v6 deploy model with versions, Deployments, and Releases ([#2771](https://github.com/aziontech/docs/issues/2771)) ([0065e78](https://github.com/aziontech/docs/commit/0065e78eea9733a7f0f78930a06245e3d8e91f44))
+* **fundamentals:** complete the API v6 deploy model pages ([#2775](https://github.com/aziontech/docs/issues/2775)) ([a803c09](https://github.com/aziontech/docs/commit/a803c091a5f42d777d596a40dabf551fd9231501))
+* **guides:** add the pre-built single-page app guide for API v4 and v6 ([#2776](https://github.com/aziontech/docs/issues/2776)) ([d5d52bb](https://github.com/aziontech/docs/commit/d5d52bb5b282e169e48a78ac210d19cfde7de03e))
+
+
+### Bug Fixes
+
+* **agent-setup:** send the agent to the right deploy flow and have it verify the result ([#2774](https://github.com/aziontech/docs/issues/2774)) ([cc5e84a](https://github.com/aziontech/docs/commit/cc5e84a8c9c46528ea2a599d0e0c1e1ffd715635))
+* **agent-setup:** size the MCP servers table columns to their content ([#2777](https://github.com/aziontech/docs/issues/2777)) ([56723ab](https://github.com/aziontech/docs/commit/56723ab6d0c2e49153a85505ae601c9c2a9bc972))
+* **api:** explain the account API version and error 10111 ([#2773](https://github.com/aziontech/docs/issues/2773)) ([2395084](https://github.com/aziontech/docs/commit/2395084eafd61793a2d95a9cba76a209ae26ec27))
+* **cli:** show the addresses that azion deploy prints on each API version ([#2769](https://github.com/aziontech/docs/issues/2769)) ([85c824a](https://github.com/aziontech/docs/commit/85c824a80d81e679330eb73f95919a36c54a83dc))
+
 ## [2.10.3](https://github.com/aziontech/docs/compare/docs-v2.10.2...docs-v2.10.3) (2026-12-04)
 
 
