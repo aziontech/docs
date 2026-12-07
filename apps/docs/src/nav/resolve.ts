@@ -496,8 +496,11 @@ function toMenuNodes(
 		// A page row also serves the opt-in versions it has no page of its own in; a link keeps its own.
 		const served =
 			versions && (node.page || node.tree)
-				? withCurrentFallback(versions, (version) =>
-						Boolean((versionHrefs ?? rowVersionHrefs(data, node, lang, owner))?.[version])
+				? withCurrentFallback(
+						versions,
+						(version) =>
+							Boolean((versionHrefs ?? rowVersionHrefs(data, node, lang, owner))?.[version]),
+						owner?.versions
 					)
 				: versions;
 
@@ -957,7 +960,11 @@ export function resolvePageAvailability(
 
 	return {
 		versions,
-		serves: withCurrentFallback(versions, (version) => Boolean(counterparts[version])),
+		serves: withCurrentFallback(
+			versions,
+			(version) => Boolean(counterparts[version]),
+			tree?.versions
+		),
 		declared: declaredVersions !== undefined,
 		...(stage && { stage }),
 		counterparts,

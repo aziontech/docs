@@ -523,3 +523,53 @@ describe('platform versions', () => {
 		expect(shownVersion('v4', ['v4', 'v3'])).toBe('v4');
 	});
 });
+
+	describe('a page that leaves out a version its tree declares', () => {
+		const toolPages: PageIndex = new Map([
+			['tools', { en: { permalink: '/documentation/tools/', title: 'Tools' } }],
+			[
+				'purge',
+				{
+					en: { permalink: '/documentation/tools/purge/', title: 'Purge', versions: ['v3', 'v4'] },
+				},
+			],
+			[
+				'config',
+				{ en: { permalink: '/documentation/tools/config/', title: 'Config', versions: ['v4'] } },
+			],
+		]);
+		const tools: NavData = {
+			root: { groups: [] },
+			trees: new Map([
+				[
+					'tools',
+					navTree.parse({
+						id: 'tools',
+						title: { en: 'Tools' },
+						path: { en: 'tools' },
+						root: 'tools',
+						versions: ['v3', 'v4', 'v6'],
+						groups: [{ items: [{ page: 'tools' }, { page: 'purge' }, { page: 'config' }] }],
+					}),
+				],
+			]),
+			pages: toolPages,
+		};
+		const at = (path: string) =>
+			resolvePageAvailability(tools, buildNavIndex(tools, 'en'), path, 'en');
+		const toolRow = (label: string) =>
+			resolveSidebar(tools, buildNavIndex(tools, 'en'), '/en/documentation/tools/', 'en', {
+				allProducts: 'All',
+			}).groups[0].items.find((item) => item.label === label);
+
+		test('does not serve that version through the current one', () => {
+			expect(at('/en/documentation/tools/purge/').serves).toEqual(['v4', 'v3']);
+			expect(at('/en/documentation/tools/config/').serves).toEqual(['v4']);
+			expect(at('/en/documentation/tools/').serves).toEqual(['v6', 'v4', 'v3']);
+		});
+
+		test('stays out of the menu of that version', () => {
+			expect(toolRow('Purge')?.versions).toEqual(['v4', 'v3']);
+			expect(toolRow('Config')?.versions).toEqual(['v4']);
+		});
+	});

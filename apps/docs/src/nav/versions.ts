@@ -45,14 +45,17 @@ export const OPT_IN_VERSION_IDS: PlatformVersion[] = PLATFORM_VERSIONS.filter(
 /**
  * The versions a page serves: the ones it covers, plus each opt-in version it has no page of its
  * own in, when it covers the current version. The reader of that version reads the current page.
+ * A page that leaves out a version its tree declares has opted out of it, and does not serve it.
  */
 export function withCurrentFallback(
 	versions: readonly PlatformVersion[],
-	hasOwnPage: (version: PlatformVersion) => boolean
+	hasOwnPage: (version: PlatformVersion) => boolean,
+	treeVersions?: readonly PlatformVersion[]
 ): PlatformVersion[] {
 	if (!versions.includes(CURRENT_VERSION)) return [...versions];
 	const fallback = OPT_IN_VERSION_IDS.filter(
-		(version) => !versions.includes(version) && !hasOwnPage(version)
+		(version) =>
+			!versions.includes(version) && !treeVersions?.includes(version) && !hasOwnPage(version)
 	);
 	return sortVersions([...versions, ...fallback]);
 }
