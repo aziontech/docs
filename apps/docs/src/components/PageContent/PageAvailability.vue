@@ -1,8 +1,8 @@
 <template>
-	<!-- Only on a page of a single version that is not the current one. The select, not this
-	     note, is how the reader changes version. Anywhere else this renders nothing, so the
-	     header has no gap; the stage sits beside the title and the version in the header's select.
-	     The action takes the reader to the equivalent page in the current version. -->
+	<!-- Only on a page of a single version that is not the current one. Anywhere else this renders
+	     nothing, so the header has no gap; the stage sits beside the title and the version in the
+	     header's select. The action takes the reader to the equivalent page in the current version;
+	     from a page of an opt-in version it also chooses that version, as the select would. -->
 	<Message
 		v-if="notCurrent"
 		:severity="severity"
@@ -20,9 +20,12 @@ import { computed } from 'vue';
 
 import Message from '@aziontech/webkit/message';
 
+import { usePlatformVersion } from '~/composables/use-platform-version';
 import {
 	CURRENT_VERSION,
+	OPT_IN_VERSION_IDS,
 	PLATFORM_VERSIONS,
+	declaredVersionsOf,
 	pageVersionOf,
 	type PageAvailability,
 	type PlatformVersion,
@@ -47,6 +50,11 @@ const props = defineProps<{
 	/** The page's title: an equivalent page with the same one is named by its version instead. */
 	title: string;
 }>();
+
+const { setVersion } = usePlatformVersion(
+	pageVersionOf(props.availability),
+	declaredVersionsOf(props.availability)
+);
 
 const labelOf = (id: PlatformVersion) =>
 	PLATFORM_VERSIONS.find((item) => item.id === id)?.label ?? id;
@@ -83,6 +91,9 @@ const actionLabel = computed(() => {
 });
 
 function goToCounterpart() {
-	if (counterpart.value) window.location.assign(counterpart.value.href);
+	if (!counterpart.value) return;
+	if (notCurrent.value && OPT_IN_VERSION_IDS.includes(notCurrent.value))
+		setVersion(CURRENT_VERSION);
+	window.location.assign(counterpart.value.href);
 }
 </script>
