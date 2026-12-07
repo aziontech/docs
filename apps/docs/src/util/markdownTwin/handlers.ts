@@ -4,6 +4,7 @@
  * untouched; these run only for `/{lang}/{permalink}.md`.
  */
 import type { Lang } from '../../data/docs-home/types';
+import { deployModelTopology, toMermaid } from '../../data/deploy-model-topology';
 import { platformTopology } from '../../data/platform-topology';
 import { setupPrompts, type SetupPromptKey } from '../../data/setup-prompts';
 import type { TopologyNode } from '../../data/platform-topology';
@@ -466,6 +467,13 @@ export const handlers: Record<string, Handler> = {
 				)
 			),
 		];
+	},
+	// The interactive figure of the deploy model reaches an agent as the same diagram in Mermaid,
+	// followed by the sentence the figure carries in its caption.
+	DeployModelTopology(node, ctx) {
+		const lang = (str(node, 'lang') as Lang | undefined) ?? ctx.lang;
+		const content = deployModelTopology[lang];
+		return [code('mermaid', toMermaid(content)), paragraph([text(content.note)])];
 	},
 	async GuidesHomeSection(node, ctx) {
 		const out = asBlocks(await ctx.transform(node.children ?? []));

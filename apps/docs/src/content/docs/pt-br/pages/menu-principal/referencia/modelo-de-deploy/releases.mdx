@@ -1,0 +1,191 @@
+---
+title: Releases
+description: >-
+  Consulte os estados, os papéis de tráfego, as ações e os erros de uma Release
+  na API v6, do build à ativação, ao rollback e à promoção.
+meta_tags: 'releases, traffic_role, activate, build_and_activate, patch_and_activate, promote, rollback, archive, deployments, api v6'
+namespace: documentation_fundamentals_releases
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_workloads_settings
+permalink: /documentacao/fundamentos/releases/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Uma Release é um conjunto de versões de recursos em um [Deployment](/pt-br/documentacao/fundamentos/deployments/), cada uma fixada pelo `version_id` dela. Uma Release não muda nenhum tráfego até ser ativada. Depois disso, os Workloads vinculados ao Deployment servem as versões que ela leva.
+
+---
+
+## Recursos da Release
+
+O campo `resources` lista o que uma Release leva, uma entrada por recurso. Cada entrada recebe três campos:
+
+| Campo | Tipo | Descrição |
+| --- | --- | --- |
+| `resource_type` | string | Tipo do recurso, como `application` |
+| `resource_id` | integer | ID do recurso |
+| `version_id` | string | ID de uma versão `ready` do recurso, de [Versões](/pt-br/documentacao/fundamentos/versoes/) |
+
+Uma versão que não está `ready` não entra em uma Release: a API responde `400` com o código `43002` e indica a versão em `meta.offending`. Em um Deployment com a política `latest`, as entradas deixam `version_id` de fora, como explica [Políticas de deploy](/pt-br/documentacao/fundamentos/deployments/#politicas-de-deploy).
+
+Uma Release também lista cada recurso que uma versão fixada usa, como o Connector que uma regra da Application define. Uma Release que deixa um deles de fora responde `400` com o código `43010` e indica o tipo que falta em `meta.violations`. No Azion Console, uma nova Release adiciona essas dependências sozinha. Para ver o que uma versão usa, leia a versão com `dependencies=true`, como descreve [Campos da versão](/pt-br/documentacao/fundamentos/versoes/#campos-da-versao).
+
+---
+
+## Estados da Release
+
+O campo `state` informa a etapa de uma Release, e o estado decide quais ações ela aceita. Uma Release começa em `draft` e só chega a `ready` por um build.
+
+| Estado | O que a Release aceita |
+| --- | --- |
+| `draft` | Mudanças e um build |
+| `queued` | Um cancelamento. O build foi pedido e ainda não terminou |
+| `building` | Um cancelamento. O build está em andamento |
+| `ready` | Uma ativação, uma promoção e mudanças que criam um novo draft |
+| `error` | Um novo build. O build falhou |
+| `canceled` | Nada. Recusa um novo build |
+| `archiving` | Nada. O arquivamento está em andamento |
+| `archived` | Uma exclusão |
+| `deleting` | Nada. A exclusão está em andamento |
+| `deleted` | Nada |
+
+Cada seta é uma ação sobre a Release, e cada rótulo começa com o número do passo correspondente abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Draft["Release: draft"]
+  Queued["Release: queued"]
+  Ready["Release: ready, INACTIVE"]
+  Active["Release: ready, ACTIVE"]
+  Error["Release: error"]
+  Canceled["Release: canceled"]
+  Archived["Release: archived"]
+  Draft -->|"1. build"| Queued
+  Queued -->|"1. build termina"| Ready
+  Queued -->|"1. build falha"| Error
+  Queued -->|"2. cancelamento"| Canceled
+  Ready -->|"3. ativação"| Active
+  Active -->|"4. outra Release ativada"| Ready
+  Ready -->|"5. arquivamento"| Archived
+```
+
+1. Um build leva um draft para `queued`, passa por `building` e termina em `ready`, ou em `error` quando falha.
+2. Um cancelamento leva uma Release em `queued` ou `building` para `canceled`. Uma Release cancelada recusa um novo build.
+3. Uma ativação faz uma Release pronta servir tráfego, com o `traffic_role` `ACTIVE`.
+4. Ativar outra Release do Deployment devolve esta para `INACTIVE`. Ela continua `ready`, então pode ser ativada de novo.
+5. Um arquivamento leva uma Release inativa para `archived`, passando por `archiving`. A Release ativa recusa um arquivamento.
+
+---
+
+## Papéis de tráfego
+
+O campo `traffic_role` informa se uma Release pronta serve tráfego. Em um Deployment `single_version`, uma Release está `ACTIVE` e todas as outras estão `INACTIVE`. A API também define `CANDIDATE` e `VALID_URL`.
+
+| Valor | No Azion Console | Significado |
+| --- | --- | --- |
+| `ACTIVE` | **Live** | A Release serve o tráfego do Deployment |
+| `INACTIVE` | **Inactive** | A Release não serve tráfego |
+
+Para listar as Releases que servem tráfego em todos os Deployments da conta, envie `GET /deployments/releases?traffic_role=active`.
+
+---
+
+## Ações da Release
+
+Cada ação é uma requisição sob `https://api.azion.com/v6/deployments/<deployment-id>`. Uma ação responde `202` e termina depois da resposta. Uma mudança responde `200`, e uma exclusão responde `204`.
+
+| Ação | Requisição | Aceita uma Release em | Resultado |
+| --- | --- | --- | --- |
+| Criar | `POST /releases` | Nenhum | Uma nova Release em `draft`, `INACTIVE` |
+| Mudar | `PUT` ou `PATCH /releases/<release-id>` | `draft` ou `ready` | Uma Release pronta continua igual, e um novo draft leva a mudança |
+| Build | `POST /releases/<release-id>/build` | `draft` ou `error` | `queued`, depois `ready` |
+| Ativar | `POST /releases/<release-id>/activate` | `ready` | `ACTIVE`; a Release ativa anterior fica `INACTIVE` |
+| Build e ativação | `POST /build_and_activate` | Nenhum | Uma nova Release, com build feito e `ACTIVE` |
+| Mudança e ativação | `POST /releases/<release-id>/patch_and_activate` | `ready` | Uma nova Release com as mudanças, com build feito e `ACTIVE` |
+| Cancelar | `POST /releases/<release-id>/cancel` | `queued` ou `building` | `canceled` |
+| Arquivar | `POST /releases/<release-id>/archive` | `ready` e `INACTIVE` | `archived` |
+| Promover | `POST /releases/<release-id>/promote` | `ready` | Uma nova Release pronta em outro Deployment |
+| Excluir | `DELETE /releases/<release-id>` | `archived` | A Release sai da lista |
+
+Um arquivamento exige um `reason`: `SUPERSEDED`, `SECURITY_ISSUE`, `POLICY_VIOLATION` ou `MANUAL`. Ele também aceita um `comment` opcional de até 500 caracteres. Um cancelamento aceita um `reason` opcional de até 255 caracteres.
+
+Por exemplo, para publicar uma nova versão de uma Application em uma requisição, envie a versão para `build_and_activate`:
+
+```bash
+curl --request POST \
+  --url https://api.azion.com/v6/deployments/<deployment-id>/build_and_activate \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Token [TOKEN VALUE]' \
+  --header 'Content-Type: application/json' \
+  --data '{"resources": [{"resource_type": "application", "resource_id": <application-id>, "version_id": "<version-id>"}]}'
+```
+
+Substitua `<deployment-id>` pelo ID do Deployment, `<application-id>` pelo ID da Application e `<version-id>` por uma versão `ready` dela. Um `202` retorna a nova Release no estado `queued`:
+
+```json
+{
+  "data": {
+    "id": "AP52R0Z1",
+    "state": "queued",
+    "trace_id": "2697346d-da17-4c31-b1cc-36a8f842d17a"
+  }
+}
+```
+
+A Release chega a `ready` e ao papel `ACTIVE` sem outra requisição. Leia a Release com um `GET` em `/releases/<release-id>` para confirmar os dois.
+
+---
+
+## Rollback
+
+Um rollback ativa uma Release anterior do mesmo Deployment, e a API não tem uma requisição de rollback própria. Envie `POST /releases/<release-id>/activate` para uma Release pronta que já serviu. Ela volta a `ACTIVE`, e a Release que ela substitui fica `INACTIVE`.
+
+Uma Release guarda as versões dela depois de sair do tráfego, então o rollback serve exatamente as versões que ela levava antes. Um Deployment com a política `latest` não tem rollback, porque cada novo build ativa uma nova Release sozinho.
+
+---
+
+## Promoção
+
+Uma promoção copia uma Release pronta para outro Deployment, com as mesmas versões de recursos e sem um novo build delas. Envie `POST /releases/<release-id>/promote` com o ID do Deployment de destino como número:
+
+```json
+{
+  "target_deployment_id": 25
+}
+```
+
+O Deployment de destino recebe uma nova Release que chega a `ready` com o `traffic_role` `INACTIVE`, então ela não serve tráfego até você ativá-la lá. O `origin` dela registra a promoção: `type` é `promotion`, `source_release_id` é a Release original e `promoted_from` é o Deployment de origem.
+
+---
+
+## Erros
+
+Estes erros vêm de requisições sobre uma Release:
+
+| Status e código | Título | Causa | O que fazer |
+| --- | --- | --- | --- |
+| `400`, `43002` | Validation Failed | Uma versão de recurso na Release não está `ready` | Faça o build da versão e envie a Release de novo |
+| `400`, `43010` | Dependency Mismatch | Uma versão fixada usa um recurso que a Release não lista | Adicione esse recurso e a versão dele em `resources` |
+| `400`, `10000` | Validation Error | Um arquivamento sem um `reason` válido | Envie um dos quatro valores de `reason` |
+| `400`, `10000` | Validation Error | Uma promoção que envia `target_deployment_id` como string | Envie o ID como número |
+| `409`, `43001` | Field Cannot Be Modified | Uma ação que o estado não aceita, como arquivar a Release ativa | Ative antes outra Release, ou leia o estado e tente de novo |
+
+O campo `meta.hint` de um erro `43001` indica a ação que o estado atual aceita.
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Modelo de deploy" href="/pt-br/documentacao/fundamentos/modelo-de-deploy/">Como uma mudança salva vira uma versão, uma Release e depois tráfego.</DocItem>
+  <DocItem title="Deployments" href="/pt-br/documentacao/fundamentos/deployments/">As políticas do Deployment que guarda uma Release, e o histórico dele.</DocItem>
+  <DocItem title="Versões" href="/pt-br/documentacao/fundamentos/versoes/">Como uma versão de recurso chega ao estado `ready` de que uma Release precisa.</DocItem>
+  <DocItem title="Referência da Azion API" href="https://api.azion.com/v6">Todos os endpoints de Release, com os schemas de requisição e de resposta.</DocItem>
+</ItemList>
+</FrameBox>
