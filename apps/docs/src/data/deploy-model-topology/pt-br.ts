@@ -115,5 +115,7 @@ export const ptBr: DeployModelTopologyContent = {
 		},
 	],
 	pinsLabel: 'fixa',
+	copyLabel: 'Copiar o código do diagrama',
+	copiedLabel: 'Copiado',
 	note: 'Só um binding e uma ativação mudam o tráfego. Uma mudança na Application fica em uma versão draft, que não serve nada.',
 };

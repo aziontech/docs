@@ -115,5 +115,7 @@ export const en: DeployModelTopologyContent = {
 		},
 	],
 	pinsLabel: 'pins',
+	copyLabel: 'Copy diagram source',
+	copiedLabel: 'Copied',
 	note: 'Only a binding and an activation change traffic. A change to the Application lands in a draft version that serves nothing.',
 };

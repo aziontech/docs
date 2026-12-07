@@ -14,7 +14,7 @@
 			:aria-expanded="open"
 			:aria-controls="bodyId"
 			:data-state="open ? 'open' : 'closed'"
-			class="group flex w-full items-center gap-(--spacing-xxs) rounded-t-(--shape-card) px-(--spacing-sm) pt-(--spacing-xs) pb-(--spacing-xxs) text-left outline-none transition-colors duration-moderate-01 ease-productive-entrance hover:bg-(--bg-hover) focus-visible:ring-2 focus-visible:ring-(--ring-color) focus-visible:ring-inset motion-reduce:transition-none"
+			class="group flex w-full flex-wrap items-center gap-(--spacing-xxs) rounded-t-(--shape-card) px-(--spacing-sm) pt-(--spacing-xs) pb-(--spacing-xxs) text-left outline-none transition-colors duration-moderate-01 ease-productive-entrance hover:bg-(--bg-hover) focus-visible:ring-2 focus-visible:ring-(--ring-color) focus-visible:ring-inset motion-reduce:transition-none"
 			@click="toggle"
 		>
 			<i
@@ -22,7 +22,7 @@
 				class="text-label-sm leading-none text-(--text-muted)"
 				aria-hidden="true"
 			/>
-			<span class="min-w-0 flex-1 text-label-sm text-(--text-default)">{{ card.kind }}</span>
+			<span class="flex-1 text-label-sm text-(--text-default)">{{ card.kind }}</span>
 			<Tag v-if="card.badge" size="small" severity="primary" :label="card.badge" />
 			<i
 				class="pi pi-chevron-down text-label-sm leading-none text-(--text-muted) transition-transform duration-moderate-01 ease-productive-entrance group-data-[state=open]:rotate-180 motion-reduce:transition-none"
@@ -31,14 +31,14 @@
 		</button>
 		<div
 			v-else
-			class="flex items-center gap-(--spacing-xxs) px-(--spacing-sm) pt-(--spacing-xs) pb-(--spacing-xxs)"
+			class="flex flex-wrap items-center gap-(--spacing-xxs) px-(--spacing-sm) pt-(--spacing-xs) pb-(--spacing-xxs)"
 		>
 			<i
 				:class="card.icon"
 				class="text-label-sm leading-none text-(--text-muted)"
 				aria-hidden="true"
 			/>
-			<span class="min-w-0 flex-1 text-label-sm text-(--text-default)">{{ card.kind }}</span>
+			<span class="flex-1 text-label-sm text-(--text-default)">{{ card.kind }}</span>
 			<Tag v-if="card.badge" size="small" severity="primary" :label="card.badge" />
 		</div>
 		<p class="m-0 px-(--spacing-sm) pb-(--spacing-xs) text-body-xs text-(--text-muted)">

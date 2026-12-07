@@ -64,4 +64,8 @@ export interface DeployModelTopologyContent {
 	note: string;
 	/** Label of the edge from a Release to each version it pins, in the Mermaid version. */
 	pinsLabel: string;
+	/** Accessible name of the button that copies the Mermaid version. */
+	copyLabel: string;
+	/** Accessible name of that button once it has copied. */
+	copiedLabel: string;
 }

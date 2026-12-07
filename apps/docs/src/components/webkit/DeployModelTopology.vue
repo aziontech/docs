@@ -5,8 +5,21 @@
 		data-doc-chrome
 		:data-testid="testId"
 		:aria-label="content.ariaLabel"
-		class="m-0 flex flex-col items-center rounded-(--shape-card) border border-(--border-default) bg-(--bg-surface-raised) p-(--spacing-md)"
+		class="relative m-0 flex flex-col items-center rounded-(--shape-card) border border-(--border-default) bg-(--bg-surface-raised) p-(--spacing-md)"
 	>
+		<div
+			class="absolute top-(--spacing-xs) right-(--spacing-xs) z-2"
+			:data-testid="`${testId}__copy-anchor`"
+		>
+			<CopyButton
+				:value="mermaidSource"
+				:aria-label="content.copyLabel"
+				:copied-label="content.copiedLabel"
+				kind="outlined"
+				size="small"
+				:data-testid="`${testId}__copy`"
+			/>
+		</div>
 		<template v-for="step in content.entry" :key="step.card.id">
 			<div
 				v-if="step.via"
@@ -126,10 +139,11 @@
 </template>
 
 <script setup lang="ts">
+import CopyButton from '@aziontech/webkit/copy-button';
 import { computed, reactive, useAttrs, useId } from 'vue';
 
 import DeployModelTopologyCard from './DeployModelTopologyCard.vue';
-import { deployModelTopology } from '~/data/deploy-model-topology';
+import { deployModelTopology, toMermaid } from '~/data/deploy-model-topology';
 import type { TopologyCard } from '~/data/deploy-model-topology';
 import type { Lang } from '~/data/docs-home/types';
 
@@ -158,6 +172,7 @@ const testId = computed(
 	() => (attrs['data-testid'] as string | undefined) ?? 'deploy-model-topology'
 );
 const content = computed(() => deployModelTopology[props.lang]);
+const mermaidSource = computed(() => toMermaid(content.value));
 
 const openIds = reactive<Record<string, boolean>>(
 	Object.fromEntries(props.defaultOpen.map((id) => [id, true]))
