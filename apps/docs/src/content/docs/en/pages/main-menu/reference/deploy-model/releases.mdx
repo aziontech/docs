@@ -76,20 +76,26 @@ flowchart TD
 
 1. A build moves a draft to `queued`, through `building`, and ends in `ready`, or in `error` when it fails.
 2. A cancel moves a queued or building Release to `canceled`. A canceled Release refuses a new build.
-3. An activation makes a ready Release serve traffic, with the `traffic_role` `ACTIVE`.
-4. Activating another Release of the Deployment returns this one to `INACTIVE`. It stays `ready`, so it can be activated again.
+3. An activation makes a ready Release serve traffic, with the `traffic_role` `ACTIVE`, or `VALID_URL` in a `versioned_urls` Deployment.
+4. In a `single_version` Deployment, activating another Release returns this one to `INACTIVE`, or to `VALID_URL` when skew protection is on. It stays `ready`, so it can be activated again.
 5. An archive moves an inactive Release to `archived`, through `archiving`. The active Release refuses an archive.
+
+The `last_error` field records the last operation that failed on the Release, and it is `null` when none failed. It names the `operation`, such as `archive`, and the state the Release left in `from_state`. It also gives the class of the failure in `code`, such as `internal`, with a `message` and a `timestamp`. The `trace_id` field holds the trace ID of the build of the Release, and it is empty until the first build.
 
 ---
 
 ## Traffic roles
 
-The `traffic_role` field says whether a ready Release serves traffic. In a `single_version` Deployment, one Release is `ACTIVE` and every other Release is `INACTIVE`. The API also defines `CANDIDATE` and `VALID_URL`.
+The `traffic_role` field says how a ready Release takes part in the traffic of its Deployment. In a `single_version` Deployment, one Release is `ACTIVE`.
 
-| Value | In Azion Console | Meaning |
-| --- | --- | --- |
-| `ACTIVE` | **Live** | The Release serves the traffic of the Deployment |
-| `INACTIVE` | **Inactive** | The Release serves no traffic |
+| Value | Meaning |
+| --- | --- |
+| `ACTIVE` | The Release serves the traffic of the Deployment |
+| `VALID_URL` | The Release answers on its own URL. Each activated Release of a `versioned_urls` Deployment takes this role. In a `single_version` Deployment with [skew protection](/en/documentation/fundamentals/deployments/#deployment-fields) on, so does the Release that an activation replaces |
+| `CANDIDATE` | The candidate Release of a gradual rollout, which receives a share of the traffic |
+| `INACTIVE` | The Release serves no traffic |
+
+API v6 has no setting that starts a gradual rollout: a `build_and_activate` request with a `strategy` object answers `400` with code `10000`. Azion Console labels the current Release **Live**, a `VALID_URL` Release of a `single_version` Deployment **Pinned**, and the other ready Releases **Inactive**.
 
 To list the Releases that serve traffic in every Deployment of the account, send `GET /deployments/releases?traffic_role=active`.
 
@@ -104,7 +110,7 @@ Each action is a request under `https://api.azion.com/v6/deployments/<deployment
 | Create | `POST /releases` | None | A new Release in `draft`, `INACTIVE` |
 | Change | `PUT` or `PATCH /releases/<release-id>` | `draft` or `ready` | A ready Release stays as it is, and a new draft carries the change |
 | Build | `POST /releases/<release-id>/build` | `draft` or `error` | `queued`, then `ready` |
-| Activate | `POST /releases/<release-id>/activate` | `ready` | `ACTIVE`; the previous active Release becomes `INACTIVE` |
+| Activate | `POST /releases/<release-id>/activate` | `ready` | `ACTIVE`, or `VALID_URL` in a `versioned_urls` Deployment; the previous active Release becomes `INACTIVE`, or `VALID_URL` with skew protection on |
 | Build and activate | `POST /build_and_activate` | None | A new Release, built and `ACTIVE` |
 | Patch and activate | `POST /releases/<release-id>/patch_and_activate` | `ready` | A new Release with the changes, built and `ACTIVE` |
 | Cancel | `POST /releases/<release-id>/cancel` | `queued` or `building` | `canceled` |
@@ -143,7 +149,7 @@ The Release reaches `ready` and the `ACTIVE` role without another request. Read 
 
 ## Rollback
 
-A rollback activates an earlier Release of the same Deployment, and the API has no rollback request of its own. Send `POST /releases/<release-id>/activate` to a ready Release that served before. It returns to `ACTIVE`, and the Release it replaces becomes `INACTIVE`.
+A rollback activates an earlier Release of the same Deployment, and the API has no rollback request of its own. Send `POST /releases/<release-id>/activate` to a ready Release that served before. It returns to `ACTIVE`, and the Release it replaces becomes `INACTIVE`, or `VALID_URL` when skew protection is on.
 
 A Release keeps its versions after it leaves traffic, so the rollback serves the exact versions it carried before. A Deployment with the `latest` policy has no rollback, because each new build activates a new Release by itself.
 
@@ -176,6 +182,13 @@ These errors come from requests on a Release:
 | `409`, `43001` | Field Cannot Be Modified | An action the state does not take, such as an archive of the active Release | Activate another Release first, or read the state and retry |
 
 The `meta.hint` field of a `43001` error names the action that the current state takes.
+
+A request on a Release also answers `409` in these cases:
+
+- **A new Release**: the Deployment already holds 20 draft Releases.
+- **A change to a Release**: the Release is building or being removed, the draft limit is reached, or the Deployment is being deleted.
+- **An activation**: the Release is not ready, the limit of active Releases is reached, another activation is in progress, or the Deployment is being deleted.
+- **A delete of a Release**: the Release is in use, or an operation on it is in progress.
 
 ---
 
