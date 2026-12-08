@@ -1,0 +1,248 @@
+---
+title: Applications best practices
+description: >-
+  Match device groups on precise words, set a TTL per rate of change, vary the
+  cache key only by what changes the response, and cache derived images long.
+meta_tags: 'applications, best practices, rules engine, cache, application accelerator, image processor, versions, draft, api v6'
+namespace: documentation_products_applications_best_practices_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_applications_best_practices
+permalink: /documentation/platform/applications/best-practices/v6/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+import Code from '~/components/webkit/CodeBlock.vue'
+
+Most mistakes in the layer between your users and your origin stay invisible until a user meets one. A visitor sees a page you already replaced, or the origin answers requests that a stored copy could have answered. A session cookie reaches a user it was never issued to, or an image arrives heavier or cropped differently than the page asked.
+
+The cause is rarely one wrong value. More often, a [cache key](/en/documentation/platform/applications/cache/cache-keys/), the index entry Cache stores a copy under, varies by something the response ignores. Or one time to live (TTL) covers content that changes at different rates, or a change is judged before anyone reads the response.
+
+These practices apply to an [Application](/en/documentation/platform/applications/v6/) and its [device groups](/en/documentation/platform/applications/device-groups/v6/). They also cover the [Rules Engine for Applications](/en/documentation/platform/applications/rules-engine/v6/) rules that act on its traffic, and the cache settings those rules apply. [How Applications works](/en/documentation/platform/applications/how-it-works/v6/) explains the mechanisms behind them, and [Applications limits](/en/documentation/platform/applications/limits/) holds the value of every bound. For the practices of the Functions that an Application runs, refer to [Functions best practices](/en/documentation/platform/functions/best-practices/).
+
+A practice that changes a rule, a cache setting, or a device group changes a draft, the [version](/en/documentation/fundamentals/versions/) of an Application that takes changes. Traffic shows such a change only after a build turns the draft into a ready version and a [Release](/en/documentation/fundamentals/releases/) that carries that version is activated. To build and deploy a version, refer to [Manage resource versions](/en/documentation/fundamentals/manage-versions/).
+
+The first two practices apply to the Application itself: the words a device group matches, and the requests that send the WebSocket upgrade headers. Sections for [Cache](/en/documentation/platform/applications/cache/), [Application Accelerator](/en/documentation/platform/applications/application-accelerator/), and [Image Processor](/en/documentation/platform/applications/image-processor/) follow, one per Platform Resource nested in Applications, each in the order you meet its decisions.
+
+---
+
+## Match a device group on the words that only that device sends
+
+A device group is a name and a regular expression that an Application compares with the `User-Agent` header of each request. A rule can match on the group through `${device_group}`, and a cache setting can vary by it. `iPhone` and `iPod` share `iP`, so an expression on `iP` puts both in one group.
+
+Write each expression on the words that set its class of device apart. This device group, in the form that `POST /workspace/applications/<application-id>/versions/<version-id>/device_groups` accepts, catches most mobile devices: `{ "name": "Mobile", "user_agent": "(Mobile|iP(hone|od)|BlackBerry|IEMobile)" }`. A new device group needs Application Accelerator on in the same version, or the API refuses it with `27002`.
+
+The cost is coverage: a device of the class whose header carries none of the words falls outside the group. Where two classes share a word, the first matching group in the list wins, as [Device Groups](/en/documentation/platform/applications/device-groups/v6/) shows. With [Debug Rules](/en/documentation/platform/applications/main-settings/v6/#debug-rules) on, the log of a request from that class of device shows which rules that test `${device_group}` ran on it.
+
+---
+
+## Send the WebSocket upgrade headers only on requests that open a connection
+
+By default, an Application with [WebSocket Proxy](/en/documentation/platform/applications/websocket/) turned on treats every request that carries `Upgrade: websocket` and `Connection: upgrade` as a WebSocket connection. It proxies that connection to the origin, whatever its path. Control those headers in the application you build, and send them only where the WebSocket protocol should be used.
+
+The decision then lives in your client code. The same client also reopens a connection that closes. Azion recycles keepalive connections approximately every 15 minutes, which can close an active WebSocket connection, as [Applications limits](/en/documentation/platform/applications/limits/) lists.
+
+A connection that opens returns `101 Switching Protocols`, and any other status, even a `2xx` or a `3xx`, means the upgrade did not complete. For the headers and the statuses, refer to [WebSocket Proxy](/en/documentation/platform/applications/websocket/#upgrade-headers).
+
+---
+
+## Cache
+
+A cache setting is a set of values that tell Cache how to store and serve a response. It belongs to one version of an Application and holds how long Azion and the browser keep a response, and what makes two requests different. Kept too long, a copy shows a visitor content the origin already replaced. Kept too briefly, it sends the origin requests that a stored copy could have answered.
+
+These practices apply to the [cache settings](/en/documentation/platform/applications/cache/cache-settings/v6/) of an Application and to the rules that apply those cache settings through the _Set Cache Policy_ behavior. They cover the TTL, the name of an object, and the purge of its copies. Then come Tiered Cache, stale cache, and the cache status of a response.
+
+The first practice shows a complete cache setting in the form the API accepts, and later practices name only the field they change. The last practice shows how to confirm each change in the response.
+
+### Match each TTL to how often its content changes
+
+Under _Override cache behavior_ (`override`), the Max Age of a cache setting sets the TTL of a copy, in its `modules.cache.max_age` field. A longer TTL answers more requests but lags further behind the origin. Assets can change only when you publish new files, while a page changes through the day, so one TTL misfits part of the content.
+
+Give each group of paths that changes at one rate its own cache setting and rule. This setting, the body of `POST /workspace/applications/<application-id>/versions/<version-id>/cache_settings`, keeps the assets 86,400 seconds in the browser and 300 seconds at Azion:
+
+```json
+{
+  "name": "static-assets",
+  "browser_cache": { "behavior": "override", "max_age": 86400 },
+  "modules": {
+    "cache": { "behavior": "override", "max_age": 300 }
+  }
+}
+```
+
+Pages edited during the day get a second setting and rule, with a lower Max Age. A Max Age under 60 seconds needs Application Accelerator, or the API refuses it with `21021`. For every bound, refer to [Applications limits](/en/documentation/platform/applications/limits/#cache). For every field of a cache setting, refer to [Cache settings](/en/documentation/platform/applications/cache/cache-settings/v6/).
+
+### Change an object's name when its content changes
+
+An object that keeps its name needs a purge of every copy each time its content changes. Put a counter, a timestamp, or a content hash in the file name instead. The cache treats each name as a separate object, and the first request for it fetches the current bytes from the origin. Any scheme serves, provided different content always gets a different name: `https://static.example.com/assets/image_1.jpg` becomes `https://static.example.com/assets/image_2.jpg`.
+
+An update reaches users without a purge, and a browser that holds the earlier name keeps a valid object. Both files stay available, so to go back, you point your pages at the previous name. The cost is that every reference to the object changes with it. A script in your site tooling can automate that change, and a hand edit cannot.
+
+The first response for the new name reports `MISS` in `x-cache`, as [Read the cache status after every cache change](/en/documentation/platform/applications/best-practices/v6/#read-the-cache-status-after-every-cache-change) shows.
+
+### Purge an object that varies by cache key or wildcard
+
+[Real-Time Purge](/en/documentation/platform/applications/cache/real-time-purge/v6/) finds a copy by its cache key, and an object that varies has one key per copy. A URL purge converts the URL into one key. A copy that varies by cookie, device group, or image format survives it, while the purge reports success.
+
+Name those keys in a cache key purge, up to 50 per request as [Applications limits](/en/documentation/platform/applications/limits/#real-time-purge) lists, or reach them with a wildcard. The first call sends a cache key purge, and the second sends a wildcard that ends in `@@*` for cookie variations:
+
+<Code client:visible lang="bash" code={`curl --request POST \\
+  --url https://api.azion.com/v6/workspace/purge/cachekey \\
+  --header 'Accept: application/json' \\
+  --header 'Authorization: Token [TOKEN VALUE]' \\
+  --header 'Content-Type: application/json' \\
+  --data '{"items": ["httpwww.example.com/@@user=user;"]}'`} />
+
+<Code client:visible lang="bash" code={`curl --request POST \\
+  --url https://api.azion.com/v6/workspace/purge/wildcard \\
+  --header 'Accept: application/json' \\
+  --header 'Authorization: Token [TOKEN VALUE]' \\
+  --header 'Content-Type: application/json' \\
+  --data '{"items": ["www.example.com/@@*"]}'`} />
+
+The API answers each call with `201`, and `layer` in the body reads `cache`. The next request for a purged copy reports `MISS` in `x-cache`. A variation with many values costs more to purge and to store, so choose its purge when you choose the variation. For the purge that reaches each kind of copy, refer to [Real-Time Purge](/en/documentation/platform/applications/cache/real-time-purge/v6/).
+
+### Keep Tiered Cache for long-lived objects with a stable body
+
+Tiered Cache, a Feature of [Cache](/en/documentation/platform/applications/cache/), adds a second cache layer between the data center that answers a request and your origin. A valid copy of an object in that layer answers a miss in the first layer, and the origin receives no request. Turn Tiered Cache on for long-lived objects with a stable body, with `modules.cache.tiered_cache` set to `{ "enabled": true, "topology": "nearest-region" }`. The `topology` field also takes `br-east-1` and `us-east-1`.
+
+The setting needs `override`, or the API refuses it with `21001`. With Application Accelerator on, the Max Age floor is 3 seconds, and a lower value gets `21020`. The cost is one extra hop on a first-layer miss, and the layer misfits content that changes every few seconds.
+
+The layer is outside the reach of a _Bypass Cache_ rule, as [Rule out Tiered Cache before you rely on Bypass Cache](/en/documentation/platform/applications/best-practices/v6/#rule-out-tiered-cache-before-you-rely-on-bypass-cache) explains.
+
+### Turn on stale cache where an old page is better than an error
+
+With stale cache on in a cache setting, Azion serves a copy past its TTL when revalidating it with the origin fails. It does so for the origin's `stale-while-revalidate` value under _Honor cache policies_ (`honor`), and for 300 seconds otherwise. The visitor gets the last good version rather than an error page.
+
+Set `modules.cache.stale_cache.enabled` to `true` for an article, a listing, or a product page. Keep it off for a price or an availability figure that a visitor decides on.
+
+A response served this way reports `STALE` in `x-cache`. For the length of the window, what makes a revalidation fail, and when a purge serves better than expiry, refer to [Expiration and freshness](/en/documentation/platform/applications/cache/expiration-and-freshness/v6/).
+
+### Read the cache status after every cache change
+
+A setting states what Azion should store, and only the response shows what it stored. A change to a cache setting reaches traffic once a Release that carries its version is activated. Read the response after that activation and after each purge. Send a request with `Pragma: azion-debug-cache`:
+
+```bash
+curl -sI -H "Pragma: azion-debug-cache" https://www.example.com/static/site.js
+```
+
+The response carries `x-cache: MISS from 192.0.2.10 with HTTP/2.0` and `x-cache-key: httpswww.example.com/static/site.js`. `x-cache` opens with the status, `HIT` for a stored copy and `MISS` for a trip to the origin. `x-cache-key` holds the key a cache key purge takes, with the variations the setting adds.
+
+One response describes one copy on one server, so repeat the request before you conclude anything. For every status value, refer to [Cache keys](/en/documentation/platform/applications/cache/cache-keys/#cache-status). For the steps, refer to [Check the cache status of a response](/en/documentation/guides/application-performance/cache-and-purge/check-page-cache-time/).
+
+---
+
+## Application Accelerator
+
+Application Accelerator lets a cache setting vary the cache key. Every attribute the key varies by multiplies the copies Azion keeps of one URL, one copy per value. When the attribute leaves the response unchanged, those copies carry identical bytes, split the traffic between them, and add keys a purge has to reach.
+
+[Application Accelerator](/en/documentation/platform/applications/application-accelerator/settings/v6/) unlocks Rules Engine behaviors such as _Forward Cookies_ and _Rewrite Request_. It also lets a cache setting change the fields of its `modules.application_accelerator` object. While it is off in a version, the API refuses any variation in those fields with `21013`. A variation is a `behavior` other than `ignore`, or a method in `cache_vary_by_method`.
+
+The first four practices shape the key: the query string, its order, the cookies, and the session cookies under _Forward Cookies_. `x-cache-key` shows what each of them adds, as [Read the cache status after every cache change](/en/documentation/platform/applications/best-practices/v6/#read-the-cache-status-after-every-cache-change) explains. The last one concerns _Bypass Cache_ and the Tiered Cache layer it leaves untouched.
+
+### Key the cache only on the arguments the response depends on
+
+By default, `ignore` leaves the query string out of the cache key, so `?category=shoes` and the bare path share one copy. Under `all`, every argument joins the key, so a link with a campaign argument gets an identical copy of its own.
+
+Under `allowlist`, only the listed arguments vary the key, so the count of copies tracks the content, not the traffic. List exactly the arguments that change the response:
+
+```json
+{
+  "modules": {
+    "application_accelerator": {
+      "cache_vary_by_querystring": {
+        "behavior": "allowlist",
+        "fields": ["category", "page"]
+      }
+    }
+  }
+}
+```
+
+An empty list is refused with `21018`. Leave off an argument that changes the response, and one visitor can see content meant for another. For the values of every variation, refer to [Cache settings](/en/documentation/platform/applications/cache/cache-settings/v6/).
+
+### Sort the query string before it enters the key
+
+Unsorted, the listed arguments join the cache key in the order the client wrote them. `?category=shoes&page=2` and `?page=2&category=shoes` then become two copies of the same response. With `sort_enabled` set to `true` in the same `cache_vary_by_querystring` object, the arguments enter the key in alphabetical order, and both requests land on one copy.
+
+The cost shows at purge time: a URL purge reaches the copy only when it names the arguments in alphabetical order. To see which purge reaches each copy, refer to [Real-Time Purge](/en/documentation/platform/applications/cache/real-time-purge/v6/).
+
+### List only the cookies that segment content
+
+Browsers send every cookie they hold for a domain, and few of them change what the origin returns. Under `all`, an analytics identifier or a consent flag joins the key. Copies then multiply with cookie values rather than with content, up to one copy per visitor for a cookie unique per visitor. Under `allowlist`, only the cookies you name vary the key, which is how an Application segments content by user profile or another grouping.
+
+Name in `cookie_names` only the cookies that change the response, with `behavior` set to `allowlist`. For the fields of `cache_vary_by_cookies`, refer to [Cache settings](/en/documentation/platform/applications/cache/cache-settings/v6/).
+
+### Allowlist session cookies where Forward Cookies runs
+
+The _Forward Cookies_ behavior of [Rules Engine for Applications](/en/documentation/platform/applications/rules-engine/v6/) passes the origin's `Set-Cookie` header on to users, cache hits included. A cached response can then hand one user the `Set-Cookie` of another user's session. Name the session cookie in an allowlist, so each session gets its own key: under `modules.application_accelerator.cache_vary_by_cookies`, `behavior` set to `allowlist`, with `session_id` in `cookie_names`. A `denylist` that names `session_id` leaves the cookie out of the key, and the sessions share one object.
+
+Put the allowlist on the cache setting that the Forward Cookies rule applies through _Set Cache Policy_, in the same version as the rule.
+
+### Rule out Tiered Cache before you rely on Bypass Cache
+
+_Bypass Cache_, a behavior of [Rules Engine for Applications](/en/documentation/platform/applications/rules-engine/v6/), sends the requests its rule matches to the origin. It keeps the response out of Azion's cache, but the Tiered Cache layer is outside the rule's reach.
+
+While a version with the rule serves traffic, a layer that its cache settings turn on keeps caching objects. Each object stays for the Max Age of its cache setting, whose floor is 3 seconds with Tiered Cache on. The layer shows only in the cache settings, not in the rule, so a rule that looks right can still leave content cached.
+
+When freshness is the requirement, look for `modules.cache.tiered_cache.enabled` set to `true` in the cache settings that cover the rule's paths. If no layer may keep a copy, decide on Tiered Cache together with the rule. For the symptom a missed layer produces and its fix, refer to [Content is still served from cache after a Bypass Cache rule](/en/documentation/platform/applications/troubleshooting/v6/#content-is-still-served-from-cache-after-a-bypass-cache-rule).
+
+---
+
+## Image Processor
+
+Image Processor transforms an image on request, and a transformed image can fail a page in three ways:
+
+- The file outweighs what the page needs.
+- The crop removes something nobody meant to remove.
+- The image arrives in a format the client cannot display.
+
+Around the transformation, the cache setting decides how derived images are stored and how often the same request reaches Image Processor again.
+
+These practices apply to [Image Processor](/en/documentation/platform/applications/image-processor/settings/v6/): the `ims` parameter, the rule whose _Optimize Images_ behavior acts on that parameter, and that rule's cache setting. The first three practices concern the request: its quality, its resize, and the `Accept` header. The last two concern the cache setting: its allowlist and its TTL. `x-cache` and `x-cache-key` show the result of those two, as [Read the cache status after every cache change](/en/documentation/platform/applications/best-practices/v6/#read-the-cache-status-after-every-cache-change) explains.
+
+### Request quality 85 unless one image needs otherwise
+
+The quality filter controls how hard Image Processor compresses a derived image, exchanging bytes for visual fidelity. Its argument is a whole number from 0 to 100. Request `?ims=filters:quality(85)`, which optimizes the file without a noticeable loss of visual quality.
+
+A lower value makes the file smaller still, and the delivered image shows the loss. A higher one adds weight that a viewer cannot perceive. Depart from 85 only for an image that must look sharper, or weigh less, than 85 delivers. For the argument and its range, refer to [Image Processor URL parameters](/en/documentation/platform/applications/image-processor/url-parameters/#quality).
+
+### Use fit-in when the image must keep its proportions
+
+`?ims=WidthxHeight` fills an exact box. When the requested shape differs from the source, a centered autocrop trims the axis that overflows. Part of the subject can go with it. `fit-in` places the image inside the same box instead: it keeps the aspect ratio, and the result is at most the size of the original.
+
+On a landscape photograph, `?ims=400x400` crops the picture to fill the square. `?ims=fit-in/400x400` keeps the whole picture and falls short of the square on one side. Use the plain resize when the layout needs the box filled, and `fit-in` when no edge may be lost. For each resize form, refer to [Image Processor URL parameters](/en/documentation/platform/applications/image-processor/url-parameters/#resize).
+
+### Add the Accept header only where every client displays WEBP
+
+An _Add Request Header_ behavior with `Accept: image/webp` makes the automatic conversion deliver WEBP to every request the rule matches. That includes a request whose client asked for PNG. A `filters:format()` filter does not need it: the response carries the named format whatever `Accept` header the request carries. Add the header only when every client of those paths displays WEBP.
+
+The API takes the behavior as `{ "type": "add_request_header", "attributes": { "value": "Accept: image/webp" } }` in the Request Phase of the rule, and it rejects the type `add_header` with `10039`. For the conversion filter, refer to [Image Processor URL parameters](/en/documentation/platform/applications/image-processor/url-parameters/#format-conversion). For the criteria that limit a rule to image requests, refer to [Image Processor settings](/en/documentation/platform/applications/image-processor/settings/v6/).
+
+### Put ims in the allowlist of the cache setting that serves images
+
+`ims` carries the transformation, so it is an argument the response depends on. [Key the cache only on the arguments the response depends on](/en/documentation/platform/applications/best-practices/v6/#key-the-cache-only-on-the-arguments-the-response-depends-on) applies to it. The cache setting that the image rule applies sets `fields` to `["ims"]` under an `allowlist`.
+
+This allowlist needs a second Platform Resource: `cache_vary_by_querystring` belongs to `modules.application_accelerator`, so the allowlist needs Application Accelerator, even though transforming an image does not. For where Azion Console and the API set the field, refer to [Image Processor settings](/en/documentation/platform/applications/image-processor/settings/v6/).
+
+### Keep derived images cached as long as their sources allow
+
+Image Processor counts one processed image for each request it transforms, whether the request resizes, crops, converts, or filters the image. A request the cache answers runs no transformation and adds nothing to that count. A short Max Age sends the same request to Image Processor again on a timer unrelated to changes at the source.
+
+Give the cache setting for derived images the longest `modules.cache.max_age` its source content tolerates, up to the 31,536,000 seconds that [Applications limits](/en/documentation/platform/applications/limits/#cache) allows. The cost is freshness. A replaced source image leaves its derived versions, one key per processing and per format, cached until they expire or a purge removes them. For how processed images are billed, and the images each plan includes, refer to [Azion pricing](https://www.azion.com/en/pricing/).
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Rules Engine for Applications" href="/en/documentation/platform/applications/rules-engine/v6/">Every variable, operator, and behavior the rules on this page combine.</DocItem>
+  <DocItem title="Application Accelerator settings" href="/en/documentation/platform/applications/application-accelerator/settings/v6/">What each cache variation does to the key, and the behaviors that Application Accelerator unlocks.</DocItem>
+  <DocItem title="Manage resource versions" href="/en/documentation/fundamentals/manage-versions/">The steps to change a draft, build it, and deploy it in Azion Console and with the API.</DocItem>
+  <DocItem title="Troubleshoot Applications" href="/en/documentation/platform/applications/troubleshooting/v6/">The symptoms these practices prevent, each with its cause and its fix.</DocItem>
+</ItemList>
+</FrameBox>

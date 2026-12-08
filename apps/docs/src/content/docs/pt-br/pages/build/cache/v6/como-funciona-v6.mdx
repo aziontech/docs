@@ -1,0 +1,174 @@
+---
+title: Expiração e atualização
+description: Veja por quanto tempo uma cópia em cache vive, quando uma cópia expirada ainda pode responder e como fragmentos, variações, Tiered Cache e purges a alteram.
+meta_tags: 'cache, expiration, freshness, TTL, max age, stale cache, large file optimization, cache key, cache variation, tiered cache, purge, versions, api v6'
+namespace: documentation_products_cache_how_it_works_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_cache_how_it_works
+permalink: /documentacao/plataforma/applications/cache/expiracao-e-atualizacao/v6/
+---
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+O tempo durante o qual uma cópia em cache responde no lugar da origem decide duas coisas. Uma é quão atualizada é uma resposta, e a outra é com que frequência a origem é consultada. Em uma Application, [Cache](/pt-br/documentacao/plataforma/applications/cache/) é o recurso da plataforma que armazena a cópia.
+
+Um [cache setting](/pt-br/documentacao/plataforma/applications/cache/cache-settings/v6/) é um conjunto de valores que dizem ao Cache como armazenar e entregar uma resposta. Ele define esse tempo como o tempo de vida (TTL) da cópia.
+
+O cache setting também decide o que acontece depois que o TTL termina, e um purge encerra uma cópia antes do prazo. A [visão geral do Cache](/pt-br/documentacao/plataforma/applications/cache/#caminho-da-requisicao) mostra como uma requisição chega a uma cópia em cache, com um diagrama do caminho do cache.
+
+As seções cobrem TTL e expiração, stale cache, Large File Optimization, cache keys e variações, Tiered Cache e purge.
+
+---
+
+## TTL e expiração
+
+Um cache setting carrega dois TTLs. O TTL de navegador controla por quanto tempo o navegador de um visitante mantém a cópia dele. O TTL de cache controla por quanto tempo a Azion mantém a dela. Uma requisição que o navegador responde pela cópia dele termina no navegador, e uma requisição que a Azion responde pela cópia dela termina na Azion.
+
+De onde vem cada TTL depende do comportamento que o setting seleciona para cada cópia. Para a cópia da Azion, o comportamento é o campo `modules.cache.behavior`. _Honor cache policies_ (`honor`) mantém os headers `Cache-Control` e `Expires` da origem e os repassa ao navegador. A origem então decide por quanto tempo o conteúdo dela vive.
+
+_Override cache behavior_ (`override`) substitui esses headers, para o cache da Azion, pelo Max Age, o campo `modules.cache.max_age`. Quando a origem não envia TTL sob _Honor cache policies_, a Azion mantém a cópia pelo Max Age do setting. A cópia do navegador tem o próprio comportamento no campo `browser_cache.behavior`: _Honor cache policies_, _Override cache settings_ ou _No cache_.
+
+A cópia expira quando o TTL de cache termina, e a requisição seguinte pelo objeto vai à origem. Quando a origem retorna o objeto, essa resposta atualiza a cópia, e a resposta informa `EXPIRED`. Uma verificação com headers condicionais também pode encontrar a cópia inalterada. A resposta então informa `REVALIDATED`, e a origem confirma a cópia em vez de enviar o objeto de novo.
+
+Uma requisição que não encontra uma cópia válida é um cache miss, e em um miss a plataforma limita o trabalho da origem. Várias requisições pelo mesmo objeto fora do cache podem chegar ao mesmo servidor ao mesmo tempo. Esse servidor então abre uma conexão com a origem para todas elas. Então, sob uma rajada por um objeto fora do cache, a origem vê uma busca por servidor que recebeu a rajada, não uma por visitante.
+
+O TTL é uma troca entre a carga na origem e a idade do que um visitante vê. Um TTL longo responde mais requisições pela cópia e chega menos à origem. Mas o conteúdo que a origem já alterou permanece na cópia até ela expirar. Um TTL curto mantém a cópia próxima da versão da origem, ao preço de mais buscas na origem.
+
+Por exemplo, uma Application pode ter dois cache settings, cada um aplicado pela própria regra. Imagens que raramente mudam recebem um TTL de um dia, e uma listagem que muda ao longo do dia recebe um TTL de alguns minutos.
+
+Um cache setting pertence a uma versão da Application, então um novo TTL fica salvo primeiro em um draft. Salvar o draft ou fazer o build dele não muda o tráfego que um Workload serve. O novo TTL chega às requisições quando uma [Release](/pt-br/documentacao/fundamentos/releases/) que carrega essa versão é ativada no Deployment do Workload.
+
+O Max Age tem um piso e um teto, e [Application Accelerator](/pt-br/documentacao/plataforma/applications/application-accelerator/) reduz o piso. Para cada limite de TTL, consulte [Limites de Applications](/pt-br/documentacao/plataforma/applications/limites/#cache-settings). Para saber como um TTL de 0 segundos difere de contornar o cache, consulte [Bypass Cache e um TTL de 0](/pt-br/documentacao/plataforma/applications/application-accelerator/variacao-de-cache/#bypass-cache-e-um-ttl-de-0).
+
+---
+
+## Stale cache
+
+Uma cópia além do TTL dela ainda tem utilidade. Com o stale cache ativado no cache setting, a Azion pode reutilizar uma cópia expirada quando a revalidação falha, por um de três motivos:
+
+- A origem retorna um erro `5xx`.
+- A conexão excede o tempo limite, ou a origem está inacessível.
+- Os headers de cache-control da origem são inválidos ou estão ausentes.
+
+O tempo durante o qual a cópia expirada pode ser entregue é a janela de stale. Sob _Honor cache policies_, a janela é o valor da diretiva `stale-while-revalidate=<ttl>` que a origem fornece. Sob _Override cache behavior_, ou quando a origem omite a diretiva, a janela é de 300 segundos. Uma resposta entregue a partir de uma cópia expirada porque a origem não respondeu informa `STALE`.
+
+Durante uma indisponibilidade da origem, o stale cache mostra aos visitantes uma página antiga em vez de uma página de erro. Isso dura o tempo da janela. O custo é a atualidade: um visitante dentro da janela pode receber conteúdo que a origem já substituiu. Então uma alteração que cada visitante precisa ver de imediato é um caso para um purge, e não para a expiração.
+
+O stale cache é o campo `modules.cache.stale_cache.enabled` de um cache setting. Um setting criado pela API sem esse campo o tem desativado. [Cache settings](/pt-br/documentacao/plataforma/applications/cache/cache-settings/v6/) lista o campo com o padrão dele.
+
+---
+
+## Large File Optimization
+
+Um objeto grande pode ser armazenado em cache em fragmentos, e não como uma peça única. Com a Large File Optimization ativada no cache setting, no campo `modules.cache.large_file_cache.enabled` dele, a Azion divide o arquivo em fragmentos de 1.024 kB. Cada fragmento é entregue conforme o usuário o consome e é armazenado em cache sob demanda, no momento em que é requisitado.
+
+Cada fragmento recebe a própria cache key, a entrada de índice sob a qual o Cache armazena uma cópia. A key de um fragmento termina em `@@bytes=` e no byte range do fragmento, então cada fragmento é um objeto próprio.
+
+Por exemplo, um vídeo de 2.097.151 bytes em `https://static.example.com/media/file.mp4` gera dois fragmentos. Eles são armazenados sob estas keys:
+
+```text
+httpsstatic.example.com/media/file.mp4@@bytes=0-1048575
+httpsstatic.example.com/media/file.mp4@@bytes=1048576-2097151
+```
+
+Um fragmento só é buscado quando um usuário chega a ele, então um download interrompido no meio deixa os fragmentos seguintes sem busca. Os fragmentos que foram buscados permanecem em cache para a requisição seguinte. A fragmentação se aplica ao cache da Azion e à camada do Tiered Cache quando o setting tem Tiered Cache ativado.
+
+O custo aparece na hora do purge, porque um arquivo se torna muitas keys. Um purge lista a key de cada fragmento ou usa um wildcard que termina o path do arquivo com `*`. Um purge que remove alguns fragmentos e não outros deixa uma mistura de fragmentos novos e antigos no cache. Para os tipos de purge, consulte [Real-Time Purge](/pt-br/documentacao/plataforma/applications/cache/real-time-purge/v6/#tipos-de-purge).
+
+---
+
+## Cache keys e variações
+
+Uma variação é uma entrada da requisição, além do scheme, do host e do path, que varia a cache key. O Cache mantém uma cópia separada para cada valor de uma variação, sob a própria cache key. Enquanto nenhuma variação está ativada, um path é um objeto armazenado. A Azion então monta a key padrão a partir do scheme, do host e do path da requisição.
+
+Um cache setting guarda a variação por query string dele no campo `cache_vary_by_querystring.behavior`, que começa em `ignore` e mantém a query string fora da key. Quando algo além do path altera a resposta, o cache setting o nomeia, e a key carrega um marcador para ele.
+
+Quatro entradas podem variar uma cópia pelo objeto `modules.application_accelerator` de um cache setting:
+
+- Um argumento de query string.
+- Um cookie.
+- O device group em que a requisição se encaixa.
+- O método da requisição.
+
+Outras duas vêm de outros lugares. [Image Processor](/pt-br/documentacao/plataforma/applications/image-processor/) acrescenta o formato da imagem quando converte uma imagem, e Large File Optimization acrescenta o byte range de cada fragmento.
+
+Os device groups pertencem a uma versão da Application, e [Device Groups](/pt-br/documentacao/plataforma/applications/device-groups/v6/) os documenta. Com `cache_vary_by_devices`, um setting entrega uma única versão do conteúdo independentemente do dispositivo, ou mantém uma cópia por grupo nomeado.
+
+O método também é uma variação: respostas `GET` e `HEAD` são armazenadas em cache nativamente. Respostas `POST` e `OPTIONS` só são armazenadas em cache com Application Accelerator ativado e o método listado em `cache_vary_by_method`.
+
+O corpo de um `POST` então passa a fazer parte da key como um hash MD5. Dois corpos diferentes enviados a um path são dois objetos. A key de um `OPTIONS` carrega apenas o prefixo do método.
+
+Uma variação divide as requisições por um path entre várias cópias. Menos requisições encontram uma cópia já presente, e um purge precisa alcançar cada cópia. Por exemplo, uma página de listagem que varia por um argumento `page` armazena uma cópia por número de página. Um purge da listagem precisa nomear cada uma delas.
+
+Para o marcador que cada variação acrescenta, consulte [Cache keys](/pt-br/documentacao/plataforma/applications/cache/cache-keys/#variacoes). Para os campos que ativam uma variação, consulte [Configurações do Application Accelerator](/pt-br/documentacao/plataforma/applications/application-accelerator/configuracoes/v6/).
+
+---
+
+## Tiered Cache
+
+Tiered Cache é uma feature de Cache que adiciona uma segunda camada de cache entre o data center que responde e a origem.
+
+As setas sólidas levam a requisição, e as setas pontilhadas levam a resposta. Cada rótulo começa com o número do seu passo abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Cliente"])
+  DC["data center: primeira camada"]
+  Tier["camada do Tiered Cache"]
+  Origin[["servidor de origem"]]
+  Client -->|"1. requisição"| DC
+  DC -->|"2. sem cópia válida"| Tier
+  Tier -.->|"3. cópia válida"| DC
+  Tier -->|"4. sem cópia válida"| Origin
+  Origin -.->|"4. resposta"| Tier
+  Tier -.->|"4. resposta"| DC
+  DC -.->|"1, 3, 4. resposta"| Client
+```
+
+1. A requisição chega ao data center que a responde, que responde pelo próprio cache quando tem uma cópia válida.
+2. Quando esse data center não tem uma cópia válida, ele consulta a camada do Tiered Cache.
+3. Uma cópia válida na camada do Tiered Cache responde ao miss, e a origem não recebe nenhuma requisição.
+4. Caso contrário, a requisição vai à origem, e a resposta volta ao data center pela camada do Tiered Cache.
+
+Cada cache setting ativa a camada no campo `modules.cache.tiered_cache.enabled` dele. O setting nomeia uma topologia em `modules.cache.tiered_cache.topology`, a região que mantém a camada: `nearest-region`, `br-east-1` ou `us-east-1`. Tiered Cache também exige _Override cache behavior_. Sob _Honor cache policies_, a API recusa o setting com `21001`.
+
+A troca é um salto extra e um piso no TTL. Um miss na primeira camada vai até a segunda antes de chegar à origem. Para o TTL mínimo, consulte [Limites de Applications](/pt-br/documentacao/plataforma/applications/limites/#cache-settings).
+
+Em troca, uma resposta da camada do Tiered Cache chega com menos latência do que uma resposta da origem, e menos requisições chegam à origem. A origem então lida com menos carga a um custo de infraestrutura menor.
+
+Uma regra com _Bypass Cache_ afeta o cache da Azion, e não a camada do Tiered Cache. Uma Application com cache settings de Tiered Cache ativados continua a armazenar objetos em cache nessa camada pelo Max Age do cache setting.
+
+---
+
+## Purge
+
+Um purge remove uma cópia armazenada antes do fim do TTL dela. Quando o cache não tem uma cópia, a requisição seguinte pelo objeto vai à origem, e a resposta informa `MISS`. A versão que a origem retorna é então armazenada.
+
+Real-Time Purge não tem versões, então um purge não passa por build nem por [Release](/pt-br/documentacao/fundamentos/releases/), ao contrário de um novo TTL em um cache setting.
+
+Um purge encontra um objeto pela cache key dele, então o tipo de purge importa para um objeto que varia. Cada um dos três tipos de purge alcança um conjunto diferente de keys:
+
+- Um purge por URL converte cada URL em uma cache key sem variação de conteúdo. Uma cópia que varia por cookie, device group ou formato de imagem sobrevive a ele.
+- Um purge por cache key nomeia a key de cada cópia.
+- Um purge por wildcard alcança cada key que corresponde a uma expressão com `*`.
+
+As variações por query string são a exceção que um purge por URL alcança. Os argumentos precisam ser enviados na ordem em que foram apresentados. Quando o cache setting os ordena, no campo `cache_vary_by_querystring.sort_enabled` dele, eles vão em ordem alfabética.
+
+Um purge é a ferramenta para uma alteração que não pode esperar o TTL. O custo dele é a busca na origem que reabastece cada key purgada, uma por fragmento ou por cópia de uma variação. Para os tipos de purge, os argumentos deles e a requisição da API, consulte [Real-Time Purge](/pt-br/documentacao/plataforma/applications/cache/real-time-purge/v6/).
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Cache settings" href="/pt-br/documentacao/plataforma/applications/cache/cache-settings/v6/">Cada campo de um cache setting, com o padrão dele.</DocItem>
+  <DocItem title="Cache keys" href="/pt-br/documentacao/plataforma/applications/cache/cache-keys/">O formato completo da key, os headers de debug e cada status de cache nomeado nesta página.</DocItem>
+  <DocItem title="Real-Time Purge" href="/pt-br/documentacao/plataforma/applications/cache/real-time-purge/v6/">Os tipos de purge, os argumentos deles e a requisição da API que remove uma cópia armazenada.</DocItem>
+  <DocItem title="Releases" href="/pt-br/documentacao/fundamentos/releases/">Como uma Release carrega a versão de uma Application cujos cache settings servem tráfego.</DocItem>
+</ItemList>
+</FrameBox>
