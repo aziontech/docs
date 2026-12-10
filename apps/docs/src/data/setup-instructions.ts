@@ -23,7 +23,7 @@ function mcpSteps(last?: string): string[] {
 		'1. Ask the user for an Azion personal token (created at https://console.azion.com/personal-tokens). Never write it to a file that gets committed: register the servers in your client’s user configuration, not the project’s.',
 		`2. Add the docs server, which only reads: ${server(
 			'docs'
-		)}, HTTP transport, header \`Authorization: Token <personal token>\`. The \`Bearer\` scheme fails with 401.`,
+		)}, HTTP transport, header \`Authorization: Token <personal token>\`.`,
 		'3. Ask which of these the user needs and add only those, the same way. They change the account, so preview every write with `dry_run` first:',
 		...writeServers,
 		'',
@@ -98,7 +98,7 @@ export function setupInstructions(key: SetupInstructionsKey): string {
 			'devtools/cli/deploy'
 		)}`,
 		'',
-		`The success message of a deploy does not show that the app answers. Before you tell the user that the app is live, request the address the deploy printed and confirm that it answers \`200\`. If it does not, refer to: ${doc(
+		`The success message of a deploy does not show that the app answers. Before you tell the user that the app is live, request the first address the deploy printed and confirm that it answers \`200\`. If the deploy fails, or the address does not answer \`200\`, refer to: ${doc(
 			'devtools/cli/troubleshooting'
 		)}`,
 		'',
