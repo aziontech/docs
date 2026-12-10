@@ -355,6 +355,38 @@ describe('platform versions', () => {
 			'legacy',
 			{ en: { permalink: '/documentation/product/legacy/', title: 'Legacy', versions: ['v3'] } },
 		],
+		[
+			'balancer',
+			{
+				en: {
+					permalink: '/documentation/product/balancer/',
+					title: 'Balancer',
+					versions: ['v3', 'v4'],
+					counterpart: { v6: 'balancer_v6' },
+				},
+			},
+		],
+		[
+			'balancer_v6',
+			{
+				en: {
+					permalink: '/documentation/product/balancer/v6/',
+					title: 'Balancer',
+					versions: ['v6'],
+					stage: 'preview',
+					counterpart: { v4: 'balancer', v3: 'balancer' },
+				},
+			},
+		],
+		[
+			'balancer_quickstart',
+			{
+				en: {
+					permalink: '/documentation/product/balancer/quickstart/',
+					title: 'Balancer quickstart',
+				},
+			},
+		],
 	]);
 	const tree = navTree.parse({
 		id: 'product',
@@ -370,6 +402,14 @@ describe('platform versions', () => {
 					{ page: 'environments' },
 					{ page: 'certs' },
 					{ page: 'legacy' },
+					{
+						page: 'balancer',
+						segment: { en: 'balancer' },
+						items: [
+							{ page: 'balancer_v6', label: { en: 'Overview' }, hidden: true },
+							{ page: 'balancer_quickstart' },
+						],
+					},
 					{ href: 'https://api.example.com/', label: { en: 'Reference' }, versions: ['v3', 'v4'] },
 					{ href: 'https://api.example.com/v6', label: { en: 'Reference' }, versions: ['v6'] },
 				],
@@ -438,6 +478,31 @@ describe('platform versions', () => {
 	test('a page of the current version and an older one carries no version tag', () => {
 		expect(row('Apps').ownVersions).toBeUndefined();
 		expect(row('Legacy').ownVersions).toEqual(['v3']);
+	});
+
+	test('a parent whose page has a v6 page of its own stays in the v6 menu and leads there', () => {
+		const parent = row('Balancer');
+		expect(parent.versions).toEqual(['v6', 'v4', 'v3']);
+		const overview = parent.children![0];
+		expect(overview.versions).toEqual(['v6', 'v4', 'v3']);
+		expect(overview.versionHrefs).toEqual({ v6: '/en/documentation/product/balancer/v6/' });
+		expect(parent.children!.map((child) => child.label)).toEqual([
+			'Overview',
+			'Balancer quickstart',
+		]);
+	});
+
+	test('on the v6 page of a parent, the parent opens and its Overview row is the active one', () => {
+		const sidebar = resolveSidebar(
+			nav,
+			buildNavIndex(nav, 'en'),
+			'/en/documentation/product/balancer/v6/',
+			'en',
+			{ allProducts: 'All' }
+		);
+		const parent = sidebar.groups[0].items.find((item) => item.label === 'Balancer')!;
+		expect(sidebar.activeId).toBe(parent.children![0].id);
+		expect(sidebar.expandedIds).toContain(parent.id);
 	});
 
 	test('a row leads to the counterpart of its page in a version the page does not cover', () => {

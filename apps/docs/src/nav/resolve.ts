@@ -453,7 +453,8 @@ function toMenuNodes(
 	parentId: string,
 	ctx: MenuContext,
 	ancestors: string[],
-	owner: NavTree | undefined = ctx.treeId ? data.trees.get(ctx.treeId) : undefined
+	owner: NavTree | undefined = ctx.treeId ? data.trees.get(ctx.treeId) : undefined,
+	parentPage?: string
 ): MenuNode[] {
 	const out: MenuNode[] = [];
 
@@ -466,11 +467,23 @@ function toMenuNodes(
 		const stage = nodeStage(data, node, lang);
 		const ownVersions = nodeOwnVersions(data, node, lang);
 
+		// A hidden row that stands in for the page of its own parent never shows: the parent's
+		// Overview row leads to it through the parent's counterpart, and is the active row on it.
+		const standsInForParent =
+			node.hidden &&
+			Boolean(node.page && parentPage) &&
+			pageFacts(data, node.page!, lang)?.counterpart?.[CURRENT_VERSION] === parentPage;
 		// A hidden row stays hidden, unless it exists only in another version and stands in for a
 		// visible row of the current one: then the client shows it when that version is chosen.
-		if (node.hidden && !replacesVisibleRow(data, node, versions, lang, owner)) {
+		if (
+			node.hidden &&
+			(standsInForParent || !replacesVisibleRow(data, node, versions, lang, owner))
+		) {
 			const href = nodeHref(data, node, lang, owner);
-			if (href && normalize(href) === ctx.activePath) ctx.expanded.push(...ancestors);
+			if (href && normalize(href) === ctx.activePath) {
+				ctx.expanded.push(...ancestors);
+				if (standsInForParent) ctx.activeId = `${parentId}__index`;
+			}
 			return;
 		}
 
@@ -479,7 +492,7 @@ function toMenuNodes(
 		const href = inlined ? undefined : nodeHref(data, node, lang, owner);
 		const external = Boolean(node.href || node.llms);
 		const children = rows?.length
-			? toMenuNodes(data, rows, lang, id, ctx, [...ancestors, id], inlined ?? owner)
+			? toMenuNodes(data, rows, lang, id, ctx, [...ancestors, id], inlined ?? owner, node.page)
 			: undefined;
 
 		const claimsActive = Boolean(href) && href !== ctx.comingSoonHref;
@@ -506,6 +519,14 @@ function toMenuNodes(
 				: versions;
 
 		if (children?.length) {
+			// A parent stays in the menu of a version where its page has a counterpart: no row can
+			// stand in for a parent, so its Overview row leads to the counterpart instead.
+			const parentVersions =
+				served && versionHrefs
+					? sortVersions([
+							...new Set([...served, ...(Object.keys(versionHrefs) as PlatformVersion[])]),
+						])
+					: served;
 			if (href && !node.landing) {
 				children.unshift({
 					id: `${id}__index`,
@@ -514,7 +535,7 @@ function toMenuNodes(
 					target: external ? '_blank' : '_self',
 					tagValue,
 					opensTree,
-					...(served && { versions: served }),
+					...(parentVersions && { versions: parentVersions }),
 					...(ownVersions && { ownVersions }),
 					...(stage && { stage }),
 					...(versionHrefs && { versionHrefs }),
@@ -525,7 +546,7 @@ function toMenuNodes(
 				label,
 				icon: node.icon,
 				children,
-				...(served && { versions: served }),
+				...(parentVersions && { versions: parentVersions }),
 				...(ownVersions && { ownVersions }),
 				...(stage && { stage }),
 			});
