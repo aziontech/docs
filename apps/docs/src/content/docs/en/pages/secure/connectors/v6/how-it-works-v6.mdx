@@ -1,0 +1,224 @@
+---
+title: How Connectors works
+description: Follow a request from an Application rule through a Connector to your origin, and a Connector change through a Release to traffic.
+meta_tags: 'connectors, how it works, origin, host header, path prefix, client ip, versions, releases, deployment policy, load balancer, origin shield, live ingest, api v6'
+namespace: documentation_products_connectors_how_it_works_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_connectors_how_it_works
+  v3: documentation_products_content_delivery_single_origin
+permalink: /documentation/platform/connectors/how-it-works/v6/
+---
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+A reverse proxy is a server that receives client requests on behalf of an origin server that you run. When the proxy holds no answer of its own, it opens a connection to that origin and forwards the request. On that connection, it chooses how to address the origin: the hostname in the `Host` header, the path, and the protocol and port.
+
+On Azion, an Application of [Applications](/en/documentation/platform/applications/v6/) is that proxy: it processes the requests received by your [Workloads](/en/documentation/fundamentals/deploy-model/#workloads-and-environments). [Connectors](/en/documentation/platform/connectors/v6/) is a Platform Resource that routes requests from your Applications to the origins that hold your content, on Azion's distributed infrastructure. A Connector holds where that content is and how each request reaches it. A rule of the Application sets the Connector that receives a request.
+
+[Load Balancer](/en/documentation/platform/connectors/load-balancer/v6/), [Origin Shield](/en/documentation/platform/connectors/origin-shield/), and [Live Ingest](/en/documentation/platform/connectors/live-ingest/v6/) are Platform Resources nested in Connectors. Load Balancer and Origin Shield act on a Connector of type `http`, and Live Ingest works through a Connector of type `live_ingest`.
+
+The first four sections follow a request: the request path, the Connector types, how the Connector addresses the origin, and the client address headers. The next two follow a change: Connector versions in a Release, and the path from a change to traffic. Load Balancer, Origin Shield, and Live Ingest close the page. [Connector settings](/en/documentation/platform/connectors/settings/v6/) lists every field, and [Connectors limits](/en/documentation/platform/connectors/limits/v6/) lists every bound.
+
+---
+
+## Request path
+
+A Connector receives requests only from the Application rule or the Custom Page that sets it. The active Release must also carry a ready version of that Connector, so creating a Connector sends it no traffic.
+
+The diagram follows one request from the client to your origin and back. Solid arrows carry the request, and dotted arrows carry the response. Each label starts with the number of its step below.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Client"])
+  WL["Workload"]
+  Dep["Deployment"]
+  Rel["Release: ACTIVE"]
+  App["Application: ready version"]
+  Cache["Cache"]
+  Conn["Connector: ready version"]
+  Origin[["origin server"]]
+  Bucket[("Object Storage bucket")]
+  Client -->|"1. request"| WL
+  WL -->|"1. Environment binding"| Dep
+  Dep -->|"2. active Release"| Rel
+  Rel -->|"2. ready versions"| App
+  App -->|"3. cache setting"| Cache
+  Cache -.->|"3. valid copy"| App
+  App -->|"4. Set Connector"| Conn
+  Conn -->|"5. type http"| Origin
+  Conn -->|"5. type storage"| Bucket
+  Origin -.->|"6. response"| Conn
+  Bucket -.->|"6. object"| Conn
+  Conn -.->|"6. response"| App
+  App -.->|"3, 6. response"| Client
+```
+
+1. The request reaches a Workload through one of its domains. A [binding](/en/documentation/fundamentals/deployments/#workloads-and-environments) of the Workload pairs the [Environment](/en/documentation/fundamentals/deploy-model/#workloads-and-environments), such as one named Production, with the [Deployment](/en/documentation/fundamentals/deployments/) that serves the request.
+2. The Deployment serves its active [Release](/en/documentation/fundamentals/releases/), which carries a ready [version](/en/documentation/fundamentals/versions/) of each resource, and that version of the Application processes the request.
+3. The Application then runs its Request Phase rules in their order. A rule can apply a cache setting. When [Cache](/en/documentation/platform/applications/cache/) holds a valid copy of the origin response, that copy answers the client, and the Connector receives nothing.
+4. Otherwise, a rule with the _Set Connector_ behavior sets the Connector that receives the request, and the Release decides which ready version of it runs. If more than one matching rule carries _Set Connector_, only the last of them runs.
+5. A Connector of type `http` connects to its address and sends the request with the `Host` header, the path, and the protocol it sets. A Connector of type `storage` instead reads, from its bucket, the object whose key is the request path.
+6. The origin server or the bucket answers the Connector. The Application runs its Response Phase rules on that response, and the client receives the result.
+
+A rule holds the ID of its Connector in `attributes.value`, so several rules can set the same Connector. The cost is a dependency: a Connector cannot be deleted while a rule in any version of an Application sets it. The API refuses that delete with `28000`. For the behavior, refer to [Set Connector](/en/documentation/platform/applications/rules-engine/v6/#set-connector), and for the delete, to [Archive and delete](/en/documentation/platform/connectors/settings/v6/#archive-and-delete).
+
+A [Custom Page](/en/documentation/platform/custom-pages/v6/) also uses a Connector, after the origin answers. When the status code of the response matches one of its pages, Azion fetches the content of that page through the Connector the page sets.
+
+[SNI Check](/en/documentation/platform/connectors/sni-check/) runs before any Application. When its enforcement is on, it can refuse an HTTPS request whose host the certificate of the Workload does not cover.
+
+---
+
+## Connector types
+
+Each Connector has one of three types, which sets the kind of origin it reaches and the settings it takes. The API names them `http`, `storage`, and `live_ingest`, and Azion Console shows _HTTP_, _Object Storage_, and _Live Ingest_. Every version of a Connector keeps the type it was created with.
+
+A Connector of type `http` reaches servers that you run, by hostname or IP address, over HTTP or HTTPS. It holds one address, or several with Load Balancer on. Only this type has connection options, so the `Host` header, the path prefix, the protocol, and the client address headers apply to it alone. It fits any origin that answers HTTP: a cloud server, a server in your own data center, or an S3-compatible storage endpoint.
+
+A Connector of type `storage` serves objects from an [Object Storage](/en/documentation/platform/object-storage/) bucket in your account. It holds no address, because there is no server for you to run. The request path is the key of the object, and an optional prefix goes in front of that key. With `images`, a request for `/st/logo.txt` reads `images/st/logo.txt`.
+
+A Connector of type `live_ingest` carries one setting, the region where Live Ingest receives your stream, and neither addresses nor connection options.
+
+For example, one rule of an Application can route `/assets/` to a Connector of type `storage`. Another rule then routes every other path to a Connector of type `http`. Each rule matches its own paths and sets its own Connector, and the Release carries a ready version of both. To look up the fields each type takes, refer to [Connector settings](/en/documentation/platform/connectors/settings/v6/#general).
+
+---
+
+## How the Connector addresses the origin
+
+A Connector of type `http` shapes four parts of each request it forwards. They are the `Host` header, the path, the protocol and port, and how it resolves the address and whether it follows a redirect. These parts change the request your origin receives, never the URL the client requested.
+
+### Host header
+
+The `Host` header names the site a request is for. One server can hold several sites, each a virtual host, and the server reads `Host` to choose the site that answers. The `host` connection option sets the value a Connector sends.
+
+With the default, `${host}`, the Connector sends the host the client requested. For example, a request to a domain of your Workload reaches the origin with that domain in `Host`. Keep the default for an origin that serves each site under the public name your clients use.
+
+Any other value goes out as written, on every request, such as `origin.example.com`. Set one when your origin knows the site only by a name of its own. An origin that routes by name may not answer a host it does not serve.
+
+### Path prefix
+
+The value of the `path_prefix` connection option precedes every path the client requests. With `/anything`, a request for `/pp/get` reaches the origin as `/anything/pp/get`, and the client never sees the prefix in its URL.
+
+By default there is no prefix, and the path reaches the origin as the client sent it. A prefix fits content that sits under one directory of the origin. It also fits an endpoint that expects a segment of its own, such as the name of a bucket.
+
+### Protocol and ports
+
+The connection from the Connector to the origin has its own protocol, independent of the one the client used. The `transport_policy` connection option sets it. With `preserve`, the default, the Connector keeps the scheme of the client's request. With `force_https` or `force_http`, every request uses that protocol.
+
+Forcing HTTPS encrypts the leg to the origin and costs a Transport Layer Security (TLS) handshake on each new connection. Forcing HTTP skips that handshake, and the request then crosses to the origin in clear text.
+
+Each address carries its own ports, `http_port` and `https_port`, with the defaults `80` and `443`. The address itself never carries a protocol or a port, and the API refuses an address that does.
+
+### DNS resolution and redirects
+
+An address can be a hostname, which the Connector resolves before it connects. The `dns_resolution` connection option chooses the IP version. With `both`, the default, the Connector connects over IPv4 or IPv6, and `force_ipv4` or `force_ipv6` keeps it on one of them.
+
+An origin can answer with an HTTP redirect in place of the content. The `following_redirect` connection option decides whether the Connector follows that redirect, and it is off by default. For each connection option and its default, refer to [Connector settings](/en/documentation/platform/connectors/settings/v6/#connection-options).
+
+---
+
+## Client address headers
+
+Your origin receives each request over a connection that the Connector opens, so the source address it sees is Azion's, not the client's. A Connector of type `http` therefore adds the client's address to the requests it sends, in two headers. By default, the IP address goes in `X-Real-IP` and the port in `X-Real-PORT`.
+
+The `real_ip_header` and `real_port_header` connection options rename those headers. With `real_ip_header` set to `X-Client-Real-IP`, for example, the client address arrives in `X-Client-Real-IP`, and `X-Real-IP` is absent.
+
+An origin that logs, rate-limits, or authorizes requests by client address reads it from that header. Some origins drop these headers before your application reads them, under the default names and under new ones, so confirm what your application receives.
+
+An Application rule can also write the client address into a header of your choice, with _Add Request Header_ and the `${remote_addr}` variable. For that behavior, refer to [Add Request Header](/en/documentation/platform/applications/rules-engine/v6/#add-request-header).
+
+---
+
+## Connector versions in a Release
+
+A Connector has no Release of its own: it enters the Release of the Application or the Custom Page that uses it. That Release decides which version of the Connector serves traffic.
+
+A version of an Application or a Custom Page lists the Connectors it uses in `dependencies`, when you read it with `?dependencies=true`. A version of a Connector lists none, because a Connector depends on no other resource. Each Release carries a ready version of every Connector its Application or Custom Page lists, beside that resource. A Release that leaves one out, or that carries a draft of it, fails its build, and [Connectors in a Release](/en/documentation/platform/connectors/settings/v6/#connectors-in-a-release) lists the errors.
+
+A rule sets a Connector by its ID, never by a version. One version of an Application can therefore go out with any ready version of its Connector. Moving your origin takes a new version of the Connector and a Release, with no new version of the Application. For example, a Release can carry the Application version that already serves your traffic beside a Connector version whose address points at another origin.
+
+The cost is a longer list in each Release: every Release names each Connector again, even when only the Application changed.
+
+The Deployment shows which Connector version serves traffic: its `resource_hierarchy` lists, under `connector`, each Connector of the active Release with its `resource_version`.
+
+---
+
+## From a change to traffic
+
+A change to a Connector reaches traffic only when a Release that carries its new version is active. The policy of the Deployment decides who activates that Release.
+
+Thick arrows carry the publishing of a change. Each label starts with the number of its step below.
+
+```mermaid
+%%{init: {"layout": "elk", "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Draft["Connector: draft version"]
+  Ready["Connector: ready version"]
+  SRel["Release: ACTIVE"]
+  Single["Deployment: Single"]
+  Latest["Deployment: Latest"]
+  LRel["Release: ACTIVE"]
+  Draft ==>|"1. build"| Ready
+  Ready ==>|"2. pinned"| SRel
+  SRel ==>|"2. you activate"| Single
+  Ready ==>|"3. each build"| Latest
+  Latest ==>|"3. new Release"| LRel
+```
+
+1. A save stores the change in a draft, and a build turns the draft into a ready version, which takes no more changes.
+2. In a _Single_ Deployment, `single_version` in the API, a Release pins that ready version beside the version of the Application. Traffic changes once you activate that Release, and saving or building alone changes nothing there.
+3. In a _Latest_ Deployment, `latest` in the API, each build of a Connector the Deployment serves creates a new Release. The Deployment activates that Release and archives the one it replaces.
+
+For a while after an activation, some responses still come from the previous version. One request sent right after the switch can therefore show either version. Plan each change so that both versions work during that time. For example, keep the previous origin answering until every response comes from the new one.
+
+One Connector can serve both kinds of Deployment at once. A build then reaches the traffic of the _Latest_ Deployment by itself, while the _Single_ Deployment keeps serving its Release until you activate another.
+
+The _Single_ policy costs a Release and an activation for each change. In return, you choose the moment, and the earlier Release stays ready to activate again. The _Latest_ policy drops those steps and that way back, because each build replaces the active Release. For both policies, refer to [Deployment policies](/en/documentation/fundamentals/deployments/#deployment-policies), and for activating an earlier Release, to [Going back](/en/documentation/fundamentals/deploy-model/#going-back).
+
+---
+
+## Load Balancer
+
+With [Load Balancer](/en/documentation/platform/connectors/load-balancer/v6/) on, a Connector of type `http` holds several addresses, and Load Balancer balances requests across them. A single server carries every request alone, and it is a single point of failure. Spreading requests across several servers that hold the same content shares the load among them.
+
+The balancing method, with the weight and the server role of each address, shapes which address receives a request. Rules still decide which requests reach the Connector, so a [criterion](/en/documentation/platform/applications/rules-engine/v6/#criteria) such as the path decides which requests are balanced.
+
+Load Balancer also carries the timeouts and the retries of the connection to the origin, and a Connector without it has none of these settings. For these fields, refer to [Connector settings](/en/documentation/platform/connectors/settings/v6/#load-balancer). For where Load Balancer acts on a request, refer to the [Load Balancer request path](/en/documentation/platform/connectors/load-balancer/v6/#request-path). For how each method chooses an address, refer to [Balancing methods](/en/documentation/platform/connectors/load-balancer/balancing-methods/v6/).
+
+---
+
+## Origin Shield
+
+[Origin Shield](/en/documentation/platform/connectors/origin-shield/) lets your origin accept only the requests a Connector of type `http` sends.
+
+Any client that learns the address of a public origin can reach it directly and skip every check in front of it. Two defenses close that path, alone or together. One accepts connections only from known addresses, and the other accepts only requests signed with a secret that the proxy holds.
+
+Origin IP ACL (access control list), a Feature of Origin Shield, works with the global `Azion Origin Shield` list of IP addresses, for your origin's firewall to allow. Hash-based message authentication code (HMAC), another Feature of Origin Shield, signs each request to the origin with the credentials stored on the Connector. Your origin applies each check, so turning on Origin Shield refuses no client at Azion.
+
+For where Origin Shield acts on a request, refer to the [Origin Shield request path](/en/documentation/platform/connectors/origin-shield/#request-path). For how each Feature protects the origin, refer to [Origin IP ACL and HMAC](/en/documentation/platform/connectors/origin-shield/origin-ip-acl-and-hmac/v6/).
+
+---
+
+## Live Ingest
+
+[Live Ingest](/en/documentation/platform/connectors/live-ingest/v6/) receives a live stream in the region that a Connector of type `live_ingest` sets.
+
+A live broadcast starts at an encoder, which pushes the stream to an ingest point while the event happens. Viewers never connect to the encoder: they request the stream over HTTP from the servers that took it in.
+
+For where Live Ingest acts on a viewer's request, refer to the [Live Ingest request path](/en/documentation/platform/connectors/live-ingest/v6/#request-path). For how it takes a stream in and delivers it, refer to [Ingestion and delivery](/en/documentation/platform/connectors/live-ingest/ingestion-and-delivery/v6/).
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Connector settings" href="/en/documentation/platform/connectors/settings/v6/">Every field of a Connector by type, its version actions, and the errors behind the mechanisms on this page.</DocItem>
+  <DocItem title="Connectors quickstart" href="/en/documentation/platform/connectors/quickstart/v6/">Create a Connector with its own Host header, set it with a rule in a new Application version, and put both in traffic.</DocItem>
+  <DocItem title="Troubleshoot Connectors" href="/en/documentation/platform/connectors/troubleshooting/v6/">Symptoms along the path from the rule to the origin and from a change to traffic, with their causes and fixes.</DocItem>
+  <DocItem title="How Applications works" href="/en/documentation/platform/applications/how-it-works/v6/">The phases, rules, and cache of an Application, which act on a request before and after its Connector does.</DocItem>
+</ItemList>
+</FrameBox>

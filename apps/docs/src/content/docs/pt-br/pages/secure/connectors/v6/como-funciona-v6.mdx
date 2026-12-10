@@ -1,0 +1,224 @@
+---
+title: Como Connectors funciona
+description: Acompanhe uma requisição da regra de uma Application, por um Connector, até a sua origem, e uma mudança de Connector por uma Release até o tráfego.
+meta_tags: 'connectors, how it works, origin, host header, path prefix, client ip, versions, releases, deployment policy, load balancer, origin shield, live ingest, api v6'
+namespace: documentation_products_connectors_how_it_works_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_connectors_how_it_works
+  v3: documentation_products_content_delivery_single_origin
+permalink: /documentacao/plataforma/connectors/como-funciona/v6/
+---
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Um proxy reverso é um servidor que recebe as requisições dos clientes em nome de um servidor de origem que você opera. Quando o proxy não tem uma resposta própria, ele abre uma conexão com essa origem e encaminha a requisição. Nessa conexão, ele escolhe como endereçar a origem: o hostname no header `Host`, o caminho, o protocolo e a porta.
+
+Na Azion, uma Application de [Applications](/pt-br/documentacao/plataforma/applications/v6/) é esse proxy: ela processa as requisições recebidas pelos seus [Workloads](/pt-br/documentacao/fundamentos/modelo-de-deploy/#workloads-e-environments). [Connectors](/pt-br/documentacao/plataforma/connectors/v6/) é um recurso da plataforma que encaminha requisições das suas Applications às origens que guardam o seu conteúdo, na infraestrutura distribuída da Azion. Um Connector guarda onde esse conteúdo está e como cada requisição chega a esse conteúdo. Uma regra da Application define o Connector que recebe uma requisição.
+
+[Load Balancer](/pt-br/documentacao/plataforma/connectors/load-balancer/v6/), [Origin Shield](/pt-br/documentacao/plataforma/connectors/origin-shield/) e [Live Ingest](/pt-br/documentacao/plataforma/connectors/live-ingest/v6/) são recursos da plataforma aninhados em Connectors. Load Balancer e Origin Shield atuam em um Connector do tipo `http`, e Live Ingest funciona por meio de um Connector do tipo `live_ingest`.
+
+As quatro primeiras seções acompanham uma requisição: o caminho dela, os tipos de Connector, o endereçamento da origem e os headers de endereço do cliente. As duas seguintes acompanham uma mudança: as versões de Connector em uma Release e o caminho de uma mudança até o tráfego. Load Balancer, Origin Shield e Live Ingest fecham a página. [Configurações de Connector](/pt-br/documentacao/plataforma/connectors/configuracoes/v6/) lista todos os campos, e [Limites de Connectors](/pt-br/documentacao/plataforma/connectors/limites/v6/) lista todos os limites.
+
+---
+
+## Caminho da requisição
+
+Um Connector só recebe requisições da regra de Application ou da Custom Page que define esse Connector. A Release ativa também precisa carregar uma versão pronta desse Connector, então criar um Connector não envia tráfego a ele.
+
+O diagrama acompanha uma requisição do cliente até a sua origem e de volta. As setas contínuas levam a requisição, e as setas pontilhadas levam a resposta. Cada rótulo começa com o número da etapa correspondente abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Cliente"])
+  WL["Workload"]
+  Dep["Deployment"]
+  Rel["Release: ACTIVE"]
+  App["Application: versão pronta"]
+  Cache["Cache"]
+  Conn["Connector: versão pronta"]
+  Origin[["servidor de origem"]]
+  Bucket[("bucket do Object Storage")]
+  Client -->|"1. requisição"| WL
+  WL -->|"1. binding do Environment"| Dep
+  Dep -->|"2. Release ativa"| Rel
+  Rel -->|"2. versões prontas"| App
+  App -->|"3. configuração de cache"| Cache
+  Cache -.->|"3. cópia válida"| App
+  App -->|"4. Set Connector"| Conn
+  Conn -->|"5. tipo http"| Origin
+  Conn -->|"5. tipo storage"| Bucket
+  Origin -.->|"6. resposta"| Conn
+  Bucket -.->|"6. objeto"| Conn
+  Conn -.->|"6. resposta"| App
+  App -.->|"3, 6. resposta"| Client
+```
+
+1. A requisição chega a um Workload por um dos domínios dele. Um [binding](/pt-br/documentacao/fundamentos/deployments/#workloads-e-environments) do Workload liga o [Environment](/pt-br/documentacao/fundamentos/modelo-de-deploy/#workloads-e-environments), como um chamado Production, ao [Deployment](/pt-br/documentacao/fundamentos/deployments/) que serve a requisição.
+2. O Deployment serve a sua [Release](/pt-br/documentacao/fundamentos/releases/) ativa, que carrega uma [versão](/pt-br/documentacao/fundamentos/versoes/) pronta de cada recurso, e essa versão da Application processa a requisição.
+3. Depois, a Application executa as suas regras da Request Phase em ordem. Uma regra pode aplicar uma configuração de cache. Quando [Cache](/pt-br/documentacao/plataforma/applications/cache/) guarda uma cópia válida da resposta da origem, essa cópia responde ao cliente, e o Connector não recebe a requisição.
+4. Caso contrário, uma regra com o behavior _Set Connector_ define o Connector que recebe a requisição. A Release decide qual versão pronta desse Connector é usada. Se mais de uma regra correspondente carrega _Set Connector_, somente a última delas é executada.
+5. Um Connector do tipo `http` se conecta ao endereço dele. Ele envia a requisição com o header `Host`, o caminho e o protocolo que define. Um Connector do tipo `storage`, em vez disso, lê do bucket dele o objeto cuja chave é o caminho da requisição.
+6. O servidor de origem ou o bucket responde ao Connector. A Application executa as suas regras da Response Phase sobre essa resposta, e o cliente recebe o resultado.
+
+Uma regra guarda o ID do Connector dela em `attributes.value`, então várias regras podem definir o mesmo Connector. O custo é uma dependência: um Connector não pode ser excluído enquanto uma regra de qualquer versão de uma Application o define. A API recusa essa exclusão com `28000`. Para o behavior, consulte [Set Connector](/pt-br/documentacao/plataforma/applications/rules-engine/v6/#set-connector), e para a exclusão, [Arquivamento e exclusão](/pt-br/documentacao/plataforma/connectors/configuracoes/v6/#arquivamento-e-exclusao).
+
+Uma [Custom Page](/pt-br/documentacao/plataforma/custom-pages/v6/) também usa um Connector, depois que a origem responde. Quando o status code da resposta corresponde a uma das páginas dela, a Azion busca o conteúdo dessa página pelo Connector que a página define.
+
+[SNI Check](/pt-br/documentacao/plataforma/connectors/sni-check/) atua antes de qualquer Application. Quando a verificação obrigatória dele está ativada, ele pode recusar uma requisição HTTPS cujo host o certificado do Workload não cobre.
+
+---
+
+## Tipos de Connector
+
+Cada Connector tem um de três tipos, e o tipo define a origem que ele alcança e as configurações que ele aceita. A API os chama de `http`, `storage` e `live_ingest`, e Azion Console mostra _HTTP_, _Object Storage_ e _Live Ingest_. Toda versão de um Connector mantém o tipo com que ele foi criado.
+
+Um Connector do tipo `http` alcança servidores que você opera, pelo hostname ou pelo endereço IP, por HTTP ou HTTPS. Ele guarda um endereço, ou vários com Load Balancer ativado. Só esse tipo tem opções de conexão, então o header `Host`, o prefixo de caminho, o protocolo e os headers de endereço do cliente valem apenas para ele. Ele serve para qualquer origem HTTP: um servidor em nuvem, um servidor no seu próprio data center ou um endpoint de storage compatível com S3.
+
+Um Connector do tipo `storage` serve objetos de um bucket do [Object Storage](/pt-br/documentacao/plataforma/object-storage/) da sua conta. Ele não guarda endereço, porque não há servidor para você operar. O caminho da requisição é a chave do objeto, e um prefixo opcional vai na frente dessa chave. Com `images`, uma requisição para `/st/logo.txt` lê `images/st/logo.txt`.
+
+Um Connector do tipo `live_ingest` carrega uma configuração, a região em que Live Ingest recebe a sua transmissão, e nenhum endereço nem opção de conexão.
+
+Por exemplo, uma regra de uma Application pode encaminhar `/assets/` a um Connector do tipo `storage`. Outra regra então encaminha todos os outros caminhos a um Connector do tipo `http`. Cada regra corresponde aos próprios caminhos e define o próprio Connector, e a Release carrega uma versão pronta dos dois. Para ver os campos que cada tipo aceita, consulte [Configurações de Connector](/pt-br/documentacao/plataforma/connectors/configuracoes/v6/#geral).
+
+---
+
+## Como o Connector endereça a origem
+
+Um Connector do tipo `http` molda quatro partes de cada requisição que encaminha. São elas: o header `Host`, o caminho, o protocolo com a porta e a forma como o Connector resolve o endereço e segue redirects. Essas partes mudam a requisição que a sua origem recebe, nunca a URL que o cliente requisitou.
+
+### Header Host
+
+O header `Host` nomeia o site a que uma requisição se destina. Um servidor pode hospedar vários sites, cada um deles um virtual host, e o servidor lê `Host` para escolher o site que responde. A opção de conexão `host` define o valor que um Connector envia.
+
+Com o padrão, `${host}`, o Connector envia o host que o cliente pediu. Por exemplo, uma requisição a um domínio do seu Workload chega à origem com esse domínio em `Host`. Mantenha o padrão para uma origem que serve cada site pelo nome público que os seus clientes usam.
+
+Qualquer outro valor, como `origin.example.com`, sai como foi escrito, em toda requisição. Defina um quando a sua origem conhece o site só por um nome próprio. Uma origem que roteia pelo nome pode não responder a um host que ela não serve.
+
+### Prefixo de caminho
+
+O valor da opção de conexão `path_prefix` vai na frente de todo caminho que o cliente requisita. Com `/anything`, uma requisição para `/pp/get` chega à origem como `/anything/pp/get`, e o cliente nunca vê o prefixo na URL dele.
+
+Por padrão, não há prefixo, e o caminho chega à origem como o cliente o enviou. Um prefixo serve para um conteúdo que fica em um diretório da origem. Ele também serve para um endpoint que espera um segmento próprio, como o nome de um bucket.
+
+### Protocolo e portas
+
+A conexão do Connector com a origem tem protocolo próprio, independente do protocolo que o cliente usou. A opção de conexão `transport_policy` define esse protocolo. Com `preserve`, o padrão, o Connector mantém o esquema da requisição do cliente. Com `force_https` ou `force_http`, toda requisição usa esse protocolo.
+
+Forçar HTTPS criptografa o trecho até a origem e custa um handshake de Transport Layer Security (TLS) em cada nova conexão. Forçar HTTP pula esse handshake, e a requisição então chega à origem em texto claro.
+
+Cada endereço carrega as próprias portas, `http_port` e `https_port`, com os padrões `80` e `443`. O endereço em si nunca carrega protocolo nem porta, e a API recusa um endereço que os carrega.
+
+### Resolução DNS e redirects
+
+Um endereço pode ser um hostname, que o Connector resolve antes de se conectar. A opção de conexão `dns_resolution` escolhe a versão de IP. Com `both`, o padrão, o Connector se conecta por IPv4 ou IPv6, e `force_ipv4` ou `force_ipv6` o mantém em uma delas.
+
+Uma origem pode responder com um redirect HTTP no lugar do conteúdo. A opção de conexão `following_redirect` decide se o Connector segue esse redirect, e ela vem desativada por padrão. Para cada opção de conexão e o padrão dela, consulte [Configurações de Connector](/pt-br/documentacao/plataforma/connectors/configuracoes/v6/#opcoes-de-conexao).
+
+---
+
+## Headers de endereço do cliente
+
+Como a conexão que a sua origem recebe vem do Connector, o endereço que ela vê é o da Azion, e não o do cliente. Então um Connector do tipo `http` acrescenta o endereço do cliente às requisições que envia, em dois headers. Por padrão, o endereço IP vai em `X-Real-IP`, e a porta, em `X-Real-PORT`.
+
+As opções de conexão `real_ip_header` e `real_port_header` renomeiam esses headers. Com `real_ip_header` definido como `X-Client-Real-IP`, por exemplo, o endereço do cliente chega em `X-Client-Real-IP`, e `X-Real-IP` não aparece.
+
+Uma origem que registra, limita a taxa ou autoriza requisições pelo endereço do cliente lê esse endereço desse header. Algumas origens descartam esses headers antes que a sua aplicação os leia, com os nomes padrão e com nomes novos. Então confira o que a sua aplicação recebe.
+
+Uma regra de Application também pode escrever o endereço do cliente em um header que você escolhe, com _Add Request Header_ e a variável `${remote_addr}`. Para esse behavior, consulte [Add Request Header](/pt-br/documentacao/plataforma/applications/rules-engine/v6/#add-request-header).
+
+---
+
+## Versões de Connector em uma Release
+
+Um Connector não tem Release própria: ele entra na Release da Application ou da Custom Page que o usa. Essa Release decide qual versão do Connector atende o tráfego.
+
+Uma versão de Application ou de Custom Page lista, em `dependencies`, os Connectors que usa, quando você a lê com `?dependencies=true`. Uma versão de Connector não lista nenhum, porque um Connector não depende de outro recurso. Cada Release carrega uma versão pronta de cada Connector que a Application ou a Custom Page dela lista, ao lado desse recurso. Uma Release que deixa um deles de fora, ou que carrega um draft dele, falha no build, e [Connectors em uma Release](/pt-br/documentacao/plataforma/connectors/configuracoes/v6/#connectors-em-uma-release) lista os erros.
+
+Uma regra define um Connector pelo ID dele, nunca por uma versão. Então a mesma versão de uma Application pode sair com qualquer versão pronta do Connector dela. Mudar a sua origem exige uma nova versão do Connector e uma Release, sem nova versão da Application. Por exemplo, uma Release pode carregar a versão da Application que já atende o tráfego com uma versão do Connector que aponta para outra origem.
+
+O custo é uma lista mais longa em cada Release: toda Release nomeia cada Connector de novo, mesmo quando só a Application mudou.
+
+O Deployment mostra qual versão do Connector atende o tráfego: o `resource_hierarchy` dele lista, em `connector`, cada Connector da Release ativa com a `resource_version` dele.
+
+---
+
+## De uma mudança ao tráfego
+
+Uma mudança em um Connector só chega ao tráfego quando uma Release que carrega a nova versão dele está ativa. A política do Deployment decide quem ativa essa Release.
+
+As setas grossas levam a publicação de uma mudança. Cada rótulo começa com o número da etapa correspondente abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Draft["Connector: draft"]
+  Ready["Connector: versão pronta"]
+  SRel["Release: ACTIVE"]
+  Single["Deployment: Single"]
+  Latest["Deployment: Latest"]
+  LRel["Release: ACTIVE"]
+  Draft ==>|"1. build"| Ready
+  Ready ==>|"2. fixada"| SRel
+  SRel ==>|"2. você ativa"| Single
+  Ready ==>|"3. cada build"| Latest
+  Latest ==>|"3. nova Release"| LRel
+```
+
+1. Salvar guarda a mudança em um draft, e um build transforma o draft em uma versão pronta, que não aceita mais mudanças.
+2. Em um Deployment _Single_, `single_version` na API, uma Release fixa essa versão pronta ao lado da versão da Application. O tráfego muda quando você ativa essa Release, e só salvar ou fazer o build não muda nada nesse Deployment.
+3. Em um Deployment _Latest_, `latest` na API, cada build de um Connector que o Deployment serve cria uma nova Release. O Deployment ativa essa Release e arquiva a que ela substitui.
+
+Por um tempo depois de uma ativação, algumas respostas ainda vêm da versão anterior. Então uma requisição enviada logo depois da troca pode mostrar qualquer uma das duas versões. Planeje cada mudança para que as duas versões funcionem durante esse tempo. Por exemplo, mantenha a origem anterior respondendo até que todas as respostas venham da nova.
+
+Um mesmo Connector pode servir aos dois tipos de Deployment ao mesmo tempo. Um build então chega sozinho ao tráfego do Deployment _Latest_, enquanto o Deployment _Single_ continua servindo a Release dele até que você ative outra.
+
+A política _Single_ custa uma Release e uma ativação para cada mudança. Em troca, você escolhe o momento, e a Release anterior continua pronta para ser ativada de novo. A política _Latest_ dispensa esses passos e esse caminho de volta, porque cada build substitui a Release ativa. Para as duas políticas, consulte [Políticas de deploy](/pt-br/documentacao/fundamentos/deployments/#politicas-de-deploy), e para ativar uma Release anterior, [Como voltar atrás](/pt-br/documentacao/fundamentos/modelo-de-deploy/#como-voltar-atras).
+
+---
+
+## Load Balancer
+
+Com [Load Balancer](/pt-br/documentacao/plataforma/connectors/load-balancer/v6/) ativado, um Connector do tipo `http` guarda vários endereços, e Load Balancer balanceia as requisições entre eles. Um único servidor carrega todas as requisições sozinho e é um ponto único de falha. Distribuir as requisições entre vários servidores que guardam o mesmo conteúdo divide a carga entre eles.
+
+O método de balanceamento, com o peso e a função do servidor de cada endereço, molda qual endereço recebe uma requisição. As regras continuam decidindo quais requisições chegam ao Connector, então um [critério](/pt-br/documentacao/plataforma/applications/rules-engine/v6/#criterios), como o caminho, decide quais requisições são balanceadas.
+
+Load Balancer também carrega os timeouts e as novas tentativas da conexão com a origem, e um Connector sem ele não tem nenhuma dessas configurações. Para esses campos, consulte [Configurações de Connector](/pt-br/documentacao/plataforma/connectors/configuracoes/v6/#load-balancer). Para saber onde Load Balancer atua em uma requisição, consulte o [caminho da requisição do Load Balancer](/pt-br/documentacao/plataforma/connectors/load-balancer/v6/#caminho-da-requisicao). Para saber como cada método escolhe um endereço, consulte [Métodos de balanceamento](/pt-br/documentacao/plataforma/connectors/load-balancer/metodos-de-balanceamento/v6/).
+
+---
+
+## Origin Shield
+
+[Origin Shield](/pt-br/documentacao/plataforma/connectors/origin-shield/) faz a sua origem aceitar só as requisições que um Connector do tipo `http` envia.
+
+Qualquer cliente que descobre o endereço de uma origem pública pode alcançá-la diretamente e pular todas as verificações à frente dela. Duas defesas fecham esse caminho, sozinhas ou juntas. Uma aceita conexões só de endereços conhecidos, e a outra aceita só requisições assinadas com um segredo que o proxy guarda.
+
+Origin IP ACL (access control list), uma feature do Origin Shield, trabalha com a lista global `Azion Origin Shield` de endereços IP, para o firewall da sua origem liberar. Hash-based message authentication code (HMAC), outra feature do Origin Shield, assina cada requisição à origem com as credenciais guardadas no Connector. A sua origem aplica cada verificação, então ativar Origin Shield não recusa nenhum cliente na Azion.
+
+Para saber onde Origin Shield atua em uma requisição, consulte o [caminho da requisição do Origin Shield](/pt-br/documentacao/plataforma/connectors/origin-shield/#caminho-da-requisicao). Para saber como cada feature protege a origem, consulte [Origin IP ACL e HMAC](/pt-br/documentacao/plataforma/connectors/origin-shield/origin-ip-acl-e-hmac/v6/).
+
+---
+
+## Live Ingest
+
+[Live Ingest](/pt-br/documentacao/plataforma/connectors/live-ingest/v6/) recebe uma transmissão ao vivo na região que um Connector do tipo `live_ingest` define.
+
+Uma transmissão ao vivo começa em um encoder, que envia a transmissão a um ponto de ingestão enquanto o evento acontece. Os espectadores nunca se conectam ao encoder: eles requisitam a transmissão por HTTP aos servidores que a receberam.
+
+Para saber onde Live Ingest atua na requisição de um espectador, consulte o [caminho da requisição do Live Ingest](/pt-br/documentacao/plataforma/connectors/live-ingest/v6/#caminho-da-requisicao). Para saber como ele recebe e entrega uma transmissão, consulte [Ingestão e entrega](/pt-br/documentacao/plataforma/connectors/live-ingest/ingestao-e-entrega/v6/).
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Configurações de Connector" href="/pt-br/documentacao/plataforma/connectors/configuracoes/v6/">Todos os campos de um Connector por tipo, as ações de versão dele e os erros por trás dos mecanismos desta página.</DocItem>
+  <DocItem title="Primeiros passos com Connectors" href="/pt-br/documentacao/plataforma/connectors/primeiros-passos/v6/">Crie um Connector com o próprio header Host, defina-o com uma regra em uma nova versão da Application e coloque os dois no tráfego.</DocItem>
+  <DocItem title="Solucione problemas de Connectors" href="/pt-br/documentacao/plataforma/connectors/solucao-de-problemas/v6/">Sintomas ao longo do caminho da regra até a origem e de uma mudança até o tráfego, com as causas e as correções.</DocItem>
+  <DocItem title="Como Applications funciona" href="/pt-br/documentacao/plataforma/applications/como-funciona/v6/">As fases, as regras e o cache de uma Application, que atuam em uma requisição antes e depois do Connector dela.</DocItem>
+</ItemList>
+</FrameBox>
