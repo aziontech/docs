@@ -18,7 +18,7 @@ export const ptBr: DeployModelTopologyContent = {
 				id: 'workload',
 				icon: 'ai ai-workloads',
 				kind: 'Workload',
-				detail: 'Domínios, certificado, bindings',
+				detail: 'Bindings, domínios, um certificado por domínio',
 			},
 		},
 	],

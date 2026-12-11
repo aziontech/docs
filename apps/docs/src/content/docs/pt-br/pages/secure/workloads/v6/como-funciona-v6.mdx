@@ -1,0 +1,235 @@
+---
+title: Como Workloads funciona
+description: Acompanhe uma requisição de um domínio, por um binding, até a Release Live de um Deployment na API v6 e veja como uma mudança chega ao tráfego.
+meta_tags: 'workloads, how it works, bindings, environments, deployments, releases, workload domain, azion.run, tls, mtls, propagation, ddos protection, api v6'
+namespace: documentation_products_workloads_how_it_works_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_workloads_how_it_works
+permalink: /documentacao/plataforma/workloads/como-funciona/v6/
+---
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Antes que qualquer código responda a uma requisição, o ponto de entrada que a recebe resolve duas questões. Ele comprova o hostname requisitado com um certificado no handshake de Transport Layer Security (TLS). Depois, ele escolhe a configuração e o código que respondem por esse hostname.
+
+Na Azion, esse ponto de entrada é um Workload. [Workloads](/pt-br/documentacao/plataforma/workloads/v6/) é um recurso da plataforma que recebe as requisições feitas aos seus domínios na infraestrutura distribuída da Azion. Um Workload guarda os seus domínios, o certificado de cada domínio e as configurações de TLS das conexões dele. Ele chega ao código que responde por meio de bindings, um por [Environment](/pt-br/documentacao/fundamentos/environments/).
+
+Um binding liga um Environment a um [Deployment](/pt-br/documentacao/fundamentos/deployments/), que guarda [Releases](/pt-br/documentacao/fundamentos/releases/), cada uma um conjunto de versões de recursos. A Release que responde carrega a [Application](/pt-br/documentacao/plataforma/applications/v6/) que processa a requisição. Ela também pode carregar um [Firewall](/pt-br/documentacao/plataforma/firewall/) e uma [Custom Page](/pt-br/documentacao/plataforma/custom-pages/v6/).
+
+Esta página explica o que acontece no Workload. Como uma mudança salva em uma Application vira uma Release, e como essa Release chega ao tráfego, está em [Modelo de deploy](/pt-br/documentacao/fundamentos/modelo-de-deploy/). Para todos os campos, consulte [Configurações de Workload](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/). Para todos os limites, consulte [Limites de Workloads](/pt-br/documentacao/plataforma/workloads/limites/v6/).
+
+As seções cobrem o caminho da requisição, os bindings e os Environments e os domínios. Depois, elas cobrem o TLS e o [TLS mútuo (mTLS)](/pt-br/documentacao/plataforma/workloads/mtls/v6/), a infraestrutura, o caminho de uma mudança até o tráfego e [DDoS Protection](/pt-br/documentacao/plataforma/workloads/ddos-protection/ddos-mitigation/).
+
+---
+
+## Caminho da requisição
+
+Uma requisição chega a um Workload por um dos domínios dele, e o binding que lista esse domínio a leva a um Deployment. Depois, a política de deploy do Environment do binding decide qual Release desse Deployment responde.
+
+O diagrama acompanha uma requisição do cliente até a resposta. As setas contínuas levam a requisição, e as setas pontilhadas levam a resposta ou uma recusa. Cada rótulo começa com o número da etapa correspondente abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Cliente"])
+  WL["Workload"]
+  SDep["Deployment: Single ou Latest"]
+  VDep["Deployment: Versioned"]
+  Rel["Release"]
+  FW["Firewall"]
+  App["Application"]
+  CP["Custom Page"]
+  Client -->|"1. handshake TLS"| WL
+  WL -.->|"1. recusada pelo mTLS"| Client
+  WL -->|"2. Environment Single"| SDep
+  WL -->|"2. Environment Versioned"| VDep
+  SDep -->|"3. Release Live"| Rel
+  VDep -->|"3. ID da Release no domínio"| Rel
+  Rel -->|"4. com um Firewall"| FW
+  Rel -->|"4. sem um Firewall"| App
+  FW -.->|"4. recusada"| Client
+  FW -->|"4. permitida"| App
+  App -.->|"4. resposta"| Client
+  App -.->|"5. status code coberto"| CP
+  CP -.->|"5. página personalizada"| Client
+```
+
+1. O cliente abre uma conexão TLS com um dos domínios do Workload, e o Workload apresenta o certificado desse domínio. Quando o Workload exige mTLS no modo `enforce`, um cliente sem certificado falha no handshake.
+2. O Workload encontra o binding que lista o domínio. Esse binding liga um Environment ao Deployment que serve a requisição.
+3. Em um Environment Single, o Deployment serve a Release _Live_ dele. Em um Environment Versioned, responde a Release cujo ID é o prefixo do nome em `azion.run`.
+4. Quando a Release carrega um Firewall, o Firewall executa as regras dele primeiro e pode recusar a requisição. Depois, a Application que a Release carrega processa a requisição, e a resposta dela volta ao cliente.
+5. Quando o status code da resposta corresponde a uma página da Custom Page que a Release carrega, o cliente recebe essa página no lugar da resposta.
+
+O Workload não guarda nenhuma Application: a Release a define. Então uma mudança no Workload e uma mudança na Application chegam ao tráfego por caminhos separados, como descreve [De uma mudança ao tráfego](/pt-br/documentacao/plataforma/workloads/como-funciona/v6/#de-uma-mudanca-ao-trafego). Um Workload também recebe pelo menos um binding, e cada binding exige um Deployment, então a API recusa um Workload sem Deployment para servir.
+
+---
+
+## Bindings e Environments
+
+A política de deploy de um Environment decide qual Release do Deployment vinculado responde nos domínios do binding. Um Environment é um recurso da plataforma com uma política de deploy própria, como um Environment chamado Production.
+
+Com a política Single (`single_version`), os domínios do binding servem a Release _Live_ do Deployment, cujo `traffic_role` é `ACTIVE`. Com a política Versioned (`versioned_urls`), cada Release ativada responde em um endereço próprio, como descreve [Endereços de Release](/pt-br/documentacao/plataforma/workloads/como-funciona/v6/#enderecos-de-release). Azion Console chama um Deployment de **Deployment Settings** e a política de deploy dele de **Version policy**, e rotula a Release no tráfego como _Live_. Para os papéis que uma Release pode assumir, consulte [Papéis de tráfego](/pt-br/documentacao/fundamentos/releases/#papeis-de-trafego).
+
+O Deployment de um binding precisa ter uma política que o Environment dele aceita. Um Environment Single aceita um Deployment Single ou Latest, e um Environment Versioned aceita um Deployment Versioned. Com um Deployment Latest (`latest`), cada novo build de um recurso que ele serve cria e ativa uma Release. Os domínios do Environment Single então acompanham o build mais recente.
+
+Um Workload recebe um binding por Environment, então cada Environment de um Workload leva a um Deployment. Ele também vincula no máximo um Environment Single, ao lado de vários Environments Versioned. Quando o `workload_domain` responde, ele serve esse único Environment Single, como descreve [Workload domain](/pt-br/documentacao/plataforma/workloads/como-funciona/v6/#workload-domain). Para os códigos que a API responde quando um binding quebra essas regras, consulte [Bindings](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#bindings).
+
+Por exemplo, um Workload pode vincular um Environment chamado Production com a política Single e um Environment chamado Preview com a política Versioned. Os domínios do binding de Production servem uma Release por vez. Cada Release ativada no Deployment do binding de Preview responde no próprio endereço.
+
+Um Deployment pode servir vários Workloads, então uma ativação muda o tráfego de cada Workload que vincula esse Deployment. Vincule um Deployment próprio a um Workload cujo tráfego precisa mudar separado dos outros. Para as políticas em si, consulte [Políticas de deploy](/pt-br/documentacao/fundamentos/deployments/#politicas-de-deploy).
+
+---
+
+## Domínios
+
+Um Workload responde nos domínios que os bindings dele listam e no `workload_domain` dele quando `workload_domain_allow_access` é `true`. Cada domínio pertence ao binding que o lista, então o Environment desse binding decide qual Release responde no domínio. Um domínio é um nome em `azion.run` ou um domínio próprio.
+
+### Nomes em azion.run
+
+Quando você cria um Workload pela API, a Azion gera um domínio em `azion.run` para cada binding que não lista domínio. Em um Environment Single, esse domínio é um rótulo seguido de `.azion.run`. Em um Environment Versioned, ele começa com `*-`. Azion Console sugere o rótulo a partir do nome do Workload.
+
+Um binding também pode receber um nome seu em `azion.run`, um por binding, enquanto nenhum outro binding o usar. Em um Environment Versioned, a Azion acrescenta o prefixo `*-` a esse nome. Para o formato desses nomes, as recusas e a verificação de disponibilidade, consulte [Nomes em azion.run](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#nomes-em-azionrun).
+
+### Endereços de Release
+
+Em um Environment Versioned, cada Release ativada responde no próprio endereço, `<release-id>-<name>.azion.run`, com o ID da Release em minúsculas no lugar do `*`. O nome sem um ID de Release responde `404`. Por exemplo, com o domínio `*-my-workload.azion.run`, a Release `AB12CD34` responde em `ab12cd34-my-workload.azion.run`, e `my-workload.azion.run` responde `404`.
+
+Como várias Releases continuam acessíveis ao mesmo tempo, cada uma no próprio endereço, você pode abrir duas Releases lado a lado.
+
+### Domínios próprios
+
+Um binding pode listar um domínio próprio, como `www.example.com`. Para encaminhá-lo ao Workload, aponte o registro CNAME dele para o `workload_domain` ou delegue a zona do domínio ao [Edge DNS](/pt-br/documentacao/plataforma/edge-dns/). O Workload então apresenta o certificado definido nesse domínio, como descreve [Certificados por domínio](/pt-br/documentacao/plataforma/workloads/como-funciona/v6/#certificados-por-dominio).
+
+A API recusa um domínio que a conta não tem permissão para usar e um domínio que outro Workload serve. Para os códigos, consulte [Domínios próprios](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#dominios-proprios).
+
+### Workload domain
+
+A Azion gera um `workload_domain` para cada Workload, no formato `<label>.zone.azionedge.net`. Ele é somente leitura e é o destino do CNAME de um domínio próprio.
+
+O campo `workload_domain_allow_access` decide se o próprio `workload_domain` responde a requisições. Com `false`, o padrão, ele responde `404`, e só os domínios dos bindings chegam ao Workload. Com `true`, ele serve o Environment Single do Workload.
+
+Cada valor precisa de algo no Workload: com `false`, pelo menos um domínio em um binding, e com `true`, um binding com um Environment Single. A API recusa uma requisição que deixa o valor sem o que ele precisa, como lista [Workload domain](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#workload-domain). Azion Console não tem controle para esse campo, então um Workload que Azion Console cria recebe `false`.
+
+---
+
+## TLS e mTLS
+
+O TLS criptografa a conexão entre um cliente e o Workload. No handshake que abre a conexão, o Workload apresenta um certificado para o domínio requisitado. Ele também aplica a versão mínima de TLS e o conjunto de cifras dele.
+
+### Certificados por domínio
+
+Cada domínio de um binding carrega o próprio certificado, então um Workload pode apresentar vários certificados. Durante o handshake, o cliente nomeia o domínio que deseja por meio do Server Name Indication (SNI), e o Workload apresenta o certificado desse domínio.
+
+Um `certificate` com um ID apresenta esse certificado de servidor do [Certificate Manager](/pt-br/documentacao/plataforma/certificate-manager/). Com `null`, o Workload apresenta o certificado da Azion, que Azion Console mostra como _Azion (SAN)_.
+
+Por exemplo, um binding pode listar o seu domínio próprio com o ID de um certificado que o cobre, ao lado de um nome em `azion.run` com `null`. Um cliente que pede o seu domínio recebe o seu certificado, e um cliente que pede o nome em `azion.run` recebe o certificado da Azion. Para o campo e as recusas dele, consulte [Certificados](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#certificados).
+
+### Versão mínima de TLS e conjunto de cifras
+
+A versão mínima de TLS e o conjunto de cifras são campos do Workload, e não de um domínio, então cada domínio de cada binding os compartilha. A versão mínima é a menor versão de TLS que o Workload aceita, `tls_1_3` por padrão. Um cliente que suporta só versões mais antigas não consegue concluir o handshake.
+
+O conjunto de cifras é o conjunto nomeado de cifras que o Workload oferece, `7` por padrão, que Azion Console mostra como _Modern v2025Q1_. Como as duas configurações pertencem ao Workload, baixar a versão mínima para um cliente a baixa para cada domínio que o Workload serve. Para os valores, consulte [TLS](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#tls).
+
+### TLS mútuo
+
+TLS mútuo (mTLS) é um handshake TLS no qual o cliente também apresenta um certificado. O Workload verifica esse certificado em relação a uma autoridade certificadora (CA) em que você confia.
+
+O objeto `mtls` do Workload ativa o mTLS. Ele guarda o ID de um certificado de CA confiável, uma lista de listas de revogação de certificados (CRLs) e um modo de verificação: `enforce` ou `permissive`. Com `enforce`, um cliente sem certificado falha no handshake TLS. Essa requisição não chega a nenhum binding, então nenhuma Release, nenhum Firewall e nenhuma Application a recebe.
+
+O objeto `mtls` pertence ao Workload, como as configurações de TLS, então ele se aplica a cada domínio de cada binding. Para saber como cada modo trata um certificado de cliente, consulte [mTLS](/pt-br/documentacao/plataforma/workloads/mtls/v6/).
+
+---
+
+## Infraestrutura
+
+O campo `infrastructure` define a infraestrutura que serve um Workload. O padrão dele, `1`, é a produção, e `2` é o staging. Um Workload que Azion Console cria recebe `1`, então um Workload de staging é criado pela API.
+
+Nas duas infraestruturas, a Azion gera o `workload_domain` em `zone.azionedge.net`. Um Workload de staging recebe bindings e domínios como um Workload de produção, inclusive um domínio próprio.
+
+O valor é fixado na criação, e a API recusa uma mudança nele. Então uma configuração que você testa em um Workload de staging chega à produção como um segundo Workload, criado com `1`.
+
+O custo são dois Workloads que você mesmo mantém em sincronia. Quando os dois vinculam o mesmo Deployment, uma ativação muda o tráfego dos dois, como descreve [Bindings e Environments](/pt-br/documentacao/plataforma/workloads/como-funciona/v6/#bindings-e-environments). Para o campo, consulte [Infraestrutura](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#infraestrutura).
+
+---
+
+## De uma mudança ao tráfego
+
+Uma mudança em um Workload chega ao tráfego em dois movimentos. A API a salva como uma nova versão do Workload, e essa versão se propaga pela infraestrutura distribuída da Azion. Um Workload não tem drafts nem ação de build, e nenhuma Release o carrega. Então uma mudança nos domínios, nos bindings ou nas configurações de TLS dele não precisa de Release nem de ativação.
+
+As setas grossas levam a publicação de uma mudança, e a seta pontilhada leva uma recusa. Cada rótulo começa com o número da etapa correspondente abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Req(["Requisição de mudança"])
+  WL["Workload"]
+  New["Workload: nova versão"]
+  Current["Workload: versão atual"]
+  Infra["infraestrutura distribuída da Azion"]
+  Req ==>|"1. salvar"| WL
+  WL -.->|"1. recusada: nenhuma versão"| Req
+  WL ==>|"1. aceita"| New
+  New ==>|"2. ready"| Current
+  Current ==>|"3. propagação"| Infra
+```
+
+1. Cada mudança que a API aceita cria uma versão do Workload, e salvar o Workload no Azion Console também cria uma. Uma requisição que a API recusa não cria nenhuma versão.
+2. A versão chega a `ready` em segundos e se torna a versão atual, que `version_id` e `version_state` identificam no Workload.
+3. A versão atual se propaga pela infraestrutura distribuída da Azion, e as requisições começam a recebê-la. A Azion não garante nenhum tempo de propagação.
+
+Uma mudança leva tempo para se propagar, e a Azion não garante nenhuma duração. Até que uma mudança se propague, uma requisição ainda pode receber a versão anterior, então planeje cada mudança para que as duas versões possam servir lado a lado. Por exemplo, para substituir um domínio, adicione o novo domínio primeiro e remova o antigo depois que o novo responder.
+
+Um revert copia uma versão anterior do Workload em uma nova versão atual, que se propaga da mesma forma. Para as rotas, consulte [Versões e revert](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#versoes-e-revert).
+
+Uma mudança na Application, no Firewall ou na Custom Page segue o outro caminho. Ela chega ao tráfego por uma nova Release do Deployment, como descreve [De uma mudança ao tráfego](/pt-br/documentacao/fundamentos/modelo-de-deploy/#de-uma-mudanca-ao-trafego) em Modelo de deploy. O custo do caminho do Workload é que nenhuma etapa de ativação retém uma mudança aceita. Para conferir uma mudança antes que ela chegue à produção, aplique-a primeiro a um Workload de staging.
+
+---
+
+## DDoS Protection
+
+[DDoS Protection](/pt-br/documentacao/plataforma/workloads/ddos-protection/ddos-mitigation/) é uma feature da Azion Platform que mitiga ataques de negação de serviço em cada Workload, antes que o Workload receba o tráfego. Ela está sempre ativa e não precisa de ativação nem de configuração. Ela se aplica quer a sua origem rode on-premise, quer em uma nuvem, e em IPv4, IPv6 ou ambos.
+
+Um ataque de negação de serviço (DoS) envia a um serviço mais tráfego do que ele consegue processar, então as requisições legítimas não passam mais. Em um ataque distribuído de negação de serviço (DDoS), esse tráfego vem de muitas máquinas ao mesmo tempo, como uma botnet.
+
+DDoS Protection age na infraestrutura distribuída da Azion. Ela inspeciona continuamente o fluxo de rede do tráfego de entrada, e o Firewall que uma Release carrega só executa as regras dele depois dessa inspeção.
+
+O diagrama acompanha o tráfego de entrada até a Application. As setas contínuas levam o tráfego. Cada rótulo começa com o número da etapa correspondente abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Clients(["Clientes"])
+  DDoS["DDoS Protection"]
+  Blocked["tráfego bloqueado"]
+  WL["Workload"]
+  FW["Firewall"]
+  App["Application"]
+  Clients -->|"1. tráfego de entrada"| DDoS
+  DDoS -->|"2. identificado como ataque"| Blocked
+  DDoS -->|"3. restante do tráfego"| WL
+  WL -->|"3. Release com um Firewall"| FW
+  WL -->|"3. Release sem um Firewall"| App
+  FW -->|"3. permitido"| App
+```
+
+1. O tráfego de um Workload chega à infraestrutura distribuída da Azion, onde DDoS Protection inspeciona o fluxo de rede dele.
+2. A Azion mitiga o tráfego que DDoS Protection identifica como ataque.
+3. O restante continua até o Workload. Quando a Release que responde carrega um Firewall, o Firewall executa as regras dele antes que a Application receba a requisição.
+
+Como a mitigação não precisa de configuração, um Workload fica protegido desde a criação. O custo é uma defesa que é a mesma para cada Workload. Para detecção e mitigação voltadas a um ataque específico, escreva regras personalizadas no Firewall que a Release carrega. Para saber onde os registros de ataques aparecem, consulte [Visibilidade de ataques](/pt-br/documentacao/plataforma/workloads/ddos-protection/ddos-mitigation/#visibilidade-de-ataques), e para os tipos de ataque e as técnicas, [Mitigação de ataques](/pt-br/documentacao/plataforma/workloads/ddos-protection/ddos-mitigation/).
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Configurações de Workload" href="/pt-br/documentacao/plataforma/workloads/configuracoes/v6/">Todos os campos de um Workload, dos bindings e dos domínios dele, com os erros por trás dos mecanismos desta página.</DocItem>
+  <DocItem title="Primeiros passos com Workloads" href="/pt-br/documentacao/plataforma/workloads/primeiros-passos/v6/">Crie um Workload com um binding e envie uma primeira requisição ao domínio dele.</DocItem>
+  <DocItem title="mTLS" href="/pt-br/documentacao/plataforma/workloads/mtls/v6/">Como um Workload verifica certificados de cliente nos modos enforce e permissive.</DocItem>
+  <DocItem title="Solucione problemas de Workloads" href="/pt-br/documentacao/plataforma/workloads/solucao-de-problemas/v6/">Os sintomas ao longo do caminho da requisição e do caminho até o tráfego, com as causas e as correções.</DocItem>
+</ItemList>
+</FrameBox>
