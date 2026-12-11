@@ -1,0 +1,149 @@
+---
+title: Functions best practices
+description: >-
+  Write, scope, and ship a Function so it runs only on the requests it serves
+  and every Release carries what its code checks.
+meta_tags: 'functions, best practices, fetch handler, args, variables, network list, dependencies, rules engine, release, api v6'
+namespace: documentation_products_functions_best_practices_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_functions_best_practices
+  v3: documentation_products_functions_best_practices
+permalink: /documentation/platform/functions/best-practices/v6/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Code in the request path can go wrong while the code itself is correct. It can run on requests it has no work for, miss a setting it expects, or check a list that the deploy left out. Each failure is decided outside the code: by the trigger that calls it, where its settings live, and what each deploy carries.
+
+[Functions](/en/documentation/platform/functions/v6/) is a Platform Resource that runs JavaScript code inside the request path of an [Application](/en/documentation/platform/applications/v6/) or a [Firewall](/en/documentation/platform/firewall/). A [Function Instance](/en/documentation/platform/applications/functions-instances/v6/) binds a Function to an Application or a Firewall, and a rule with the Run Function behavior invokes the instance. The code reaches traffic in a [Release](/en/documentation/fundamentals/releases/), a set of resource versions in a [Deployment](/en/documentation/fundamentals/deployments/). For how those pieces connect, refer to [How Functions works](/en/documentation/platform/functions/how-it-works/v6/).
+
+The practices cover the handler a Function exports, where its settings live, and the Network Lists its code checks. The last two cover the rule criteria that invoke it and the Release that ships each change.
+
+---
+
+## Export a fetch handler from a Function on an Application
+
+New code for a Function on an Application exports a default object whose `fetch` method receives `request`, `env`, and `ctx` as arguments. [Azion Runtime](/en/documentation/devtools/runtime/) recommends this ES Modules shape. It hands the code what it reads as arguments: `env` holds the Variables, and `ctx.args` holds the Args of the instance.
+
+The smallest handler answers every request that reaches it:
+
+```javascript
+async function handleRequest(request) {
+  return new Response("Hello World")
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    return handleRequest(request)
+  },
+}
+```
+
+Azion Runtime also accepts the Service Worker pattern, which registers a listener with `addEventListener("fetch", …)` and reads the request and the Args from an event object. Moving code from that pattern to the `fetch` handler changes where it reads both. A Function on a Firewall registers a `firewall` listener instead, as [Functions on a Firewall](/en/documentation/platform/functions/how-it-works/v6/#functions-on-a-firewall) shows.
+
+A request that runs this Function returns `Hello World`. For every parameter of the handler, refer to [Handlers](/en/documentation/devtools/runtime/api-reference/handlers/).
+
+---
+
+## Keep instance settings in Args and secrets in Variables
+
+Args hold the settings of one instance, and Variables hold the values that stay out of the code, such as a credential. Args are the JSON object that an instance passes into the execution context of its Function. One Function can then behave differently in each place it is instantiated. A Variable keeps its value outside the code and outside any Release, so a credential stored there never appears in a Function version.
+
+The `fetch` handler reads Args from `ctx.args`. With `{"value": "hello_world"}` in the Args of the instance, this Function answers `hello_world`:
+
+```javascript
+async function handleRequest(request, v) {
+  return new Response(v, {
+    headers: new Headers([
+      ["X-Custom-Header", "something defined on JS"],
+    ]),
+    status: 200,
+  });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    return handleRequest(request, ctx.args?.value);
+  },
+}
+```
+
+A `fetch` handler reads a Variable as a property of `env`, with `Azion.env.get()`, or with `process.env`, and the three return the same value. A secret Variable reaches the code like any other.
+
+A Function on an Application reads the Variables with the global scope. It also reads those scoped to the Environment or the Deployment of the Workload that serves the request. A Function on a Firewall reads the global ones and those scoped to its Firewall.
+
+Each place has a cost. Args belong to the instance, which belongs to a version of the Application. New Args therefore reach traffic only in a new version that a Release carries. Args also have a size cap, listed on [Limits](/en/documentation/platform/functions/limits/v6/), so they carry settings rather than data.
+
+A Variable changes with no Release, and its new value reaches the Functions that read it. For a few minutes after the change, some requests still read the earlier value. A Release also no longer describes everything a request runs with.
+
+A request that runs this instance returns `hello_world`. For how a Variable is created and scoped, refer to [Environment variables](/en/documentation/platform/functions/environment-variables/v6/).
+
+---
+
+## Declare every Network List the code checks
+
+Every [Network List](/en/documentation/platform/firewall/network-shield/network-lists/) the code checks belongs in the `dependencies` field of the Function version. The call `Azion.networkList.contains()` reads the list from the Release that serves the request, not from the Function. Without the declaration, a Release that leaves the list out still builds, and once it is Live every call throws `NetworkListError`. With it, a Release that carries the version without the list fails its build with `43010`.
+
+A version whose code checks one list declares it in `dependencies`:
+
+```json
+{
+  "dependencies": [
+    {
+      "type": "network_list",
+      "id": <network-list-id>
+    }
+  ]
+}
+```
+
+The API does not read the code, so it never fills `dependencies` by itself. Saving the Function in [Azion Console](https://console.azion.com/) writes each list that the code checks with `Azion.networkList.contains()` into `dependencies`. A list the Function receives in its Args goes in by hand, as [Code editor](/en/documentation/platform/functions/code-editor/v6/) describes.
+
+The declaration has a cost: a new version copies the `dependencies` of its source. A list that the code stops checking stays required in every Release until a version drops its entry.
+
+To check the declaration, read the version with `?dependencies=true`: the answer lists each declared resource by type, with its name and its versions. For the mechanism, refer to [Dependencies](/en/documentation/platform/functions/how-it-works/v6/#dependencies).
+
+---
+
+## Narrow the rule criteria to the requests the code serves
+
+The criteria of a rule with the Run Function behavior decide, on each request, whether the Function runs. Criteria that match every path, such as a `${uri}` that starts with `/`, run it on every request the Application receives.
+
+Criteria that compare `${uri}` with _starts with_ and the argument `/api/` run the Function only on requests under that path. The variables and operators a criterion can use are on [Rules Engine](/en/documentation/platform/applications/rules-engine/v6/).
+
+Put the rule in the Request Phase: the API refuses a Response Phase rule that runs a JavaScript Function, with `25052`.
+
+The criteria have a cost of their own. They belong to the Application version, so changing them later takes a new Application version and a Release. Reading the code also never tells you when it runs, because only the criteria say that.
+
+A request to a path outside `/api/` does not match the criteria, so the rule runs nothing and the Function never sees that request.
+
+---
+
+## Ship each code change in a Release
+
+In a Deployment with the _Single_ policy, `single_version` in the API, a Function version reaches traffic only after a Release that carries it is activated. Saving or building a new version leaves the responses as they were. That Release can keep the same Application version and change only the Function version.
+
+The switch is not instant. For a few minutes after the activation, some requests still run the earlier version. Write each change so that both versions can answer side by side.
+
+Under the _Latest_ policy, `latest` in the API, each build of a Function that the Deployment serves creates and activates a new Release. There, build only a version you want in traffic.
+
+A Release pins every version it carries, so activating an earlier Release brings back the earlier code. The cost, on _Single_, is a Release for every code change, however small. To create, build, and deploy a version, refer to [Manage resource versions](/en/documentation/fundamentals/manage-versions/).
+
+Once the Release is Live, Azion Console tags the new version **Live** in the list of versions of the Function.
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="How Functions works" href="/en/documentation/platform/functions/how-it-works/v6/">The versions, the dependencies, and the invocation chain behind each practice on this page.</DocItem>
+  <DocItem title="Function Instances" href="/en/documentation/platform/applications/functions-instances/v6/">The Function Instance and its Args, in reference form, inside an Application version.</DocItem>
+  <DocItem title="Functions limits" href="/en/documentation/platform/functions/limits/v6/">The bounds on Args, declared dependencies, names, and code size.</DocItem>
+  <DocItem title="Troubleshoot Functions" href="/en/documentation/platform/functions/troubleshooting/v6/">The symptoms of a missing dependency or a change that does not reach traffic, with the fix.</DocItem>
+</ItemList>
+</FrameBox>
