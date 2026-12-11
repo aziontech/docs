@@ -1,0 +1,149 @@
+---
+title: Boas práticas de Functions
+description: >-
+  Escreva, delimite e faça o deploy de uma Function para que ela rode só nas
+  requisições que atende e toda Release leve o que o código confere.
+meta_tags: 'functions, best practices, fetch handler, args, variables, network list, dependencies, rules engine, release, api v6'
+namespace: documentation_products_functions_best_practices_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_functions_best_practices
+  v3: documentation_products_functions_best_practices
+permalink: /documentacao/plataforma/functions/boas-praticas/v6/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Um código no caminho da requisição pode dar errado mesmo quando o próprio código está correto. Ele pode rodar em requisições sem trabalho para ele, não achar uma configuração que espera ou conferir uma lista que o deploy deixou de fora. Cada falha se decide fora do código: no gatilho que o chama, no lugar onde ficam as configurações dele e no que cada deploy leva.
+
+[Functions](/pt-br/documentacao/plataforma/functions/v6/) é um recurso da plataforma que executa código JavaScript dentro do caminho da requisição de uma [Application](/pt-br/documentacao/plataforma/applications/v6/) ou de um [Firewall](/pt-br/documentacao/plataforma/firewall/). Uma [Function Instance](/pt-br/documentacao/plataforma/applications/functions-instances/v6/) vincula uma Function a uma Application ou a um Firewall, e uma regra com o behavior Run Function invoca a instância. O código chega ao tráfego em uma [Release](/pt-br/documentacao/fundamentos/releases/), um conjunto de versões de recursos em um [Deployment](/pt-br/documentacao/fundamentos/deployments/). Para ver como essas peças se conectam, consulte [Como Functions funciona](/pt-br/documentacao/plataforma/functions/como-funciona/v6/).
+
+As práticas tratam do handler que uma Function exporta, do lugar onde ficam as configurações dela e das Network Lists que o código dela confere. As duas últimas tratam dos critérios da regra que a invoca e da Release que leva cada mudança.
+
+---
+
+## Exporte um handler fetch de uma Function em uma Application
+
+Um código novo para uma Function em uma Application exporta um objeto default cujo método `fetch` recebe `request`, `env` e `ctx` como argumentos. [Azion Runtime](/pt-br/documentacao/devtools/runtime/) recomenda esse formato ES Modules. Ele entrega ao código o que o código lê como argumentos: `env` guarda as Variables, e `ctx.args` guarda os Args da instância.
+
+O menor handler responde a toda requisição que chega a ele:
+
+```javascript
+async function handleRequest(request) {
+  return new Response("Hello World")
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    return handleRequest(request)
+  },
+}
+```
+
+Azion Runtime também aceita o padrão Service Worker. Nesse padrão, o código registra um listener com `addEventListener("fetch", …)` e lê a requisição e os Args de um objeto de evento. Migrar um código desse padrão para o handler `fetch` muda o lugar onde ele lê os dois. Uma Function em um Firewall registra um listener `firewall` no lugar, como mostra [Functions em um Firewall](/pt-br/documentacao/plataforma/functions/como-funciona/v6/#functions-em-um-firewall).
+
+Uma requisição que executa esta Function devolve `Hello World`. Para todos os parâmetros do handler, consulte [Handlers](/pt-br/documentacao/devtools/runtime/api-reference/handlers/).
+
+---
+
+## Guarde as configurações da instância nos Args e os segredos nas Variables
+
+Os Args guardam as configurações de uma instância, e as Variables guardam os valores que ficam fora do código, como uma credencial. Args são o objeto JSON que uma instância passa para o contexto de execução da Function dela. Uma Function pode, então, se comportar de um jeito diferente em cada lugar onde é instanciada. Uma Variable guarda o valor fora do código e fora de qualquer Release, então uma credencial guardada nela nunca aparece em uma versão de Function.
+
+O handler `fetch` lê os Args em `ctx.args`. Com `{"value": "hello_world"}` nos Args da instância, esta Function responde `hello_world`:
+
+```javascript
+async function handleRequest(request, v) {
+  return new Response(v, {
+    headers: new Headers([
+      ["X-Custom-Header", "something defined on JS"],
+    ]),
+    status: 200,
+  });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    return handleRequest(request, ctx.args?.value);
+  },
+}
+```
+
+Um handler `fetch` lê uma Variable como uma propriedade de `env`, com `Azion.env.get()` ou com `process.env`, e os três devolvem o mesmo valor. Uma Variable secreta chega ao código como qualquer outra.
+
+Uma Function em uma Application lê as Variables de escopo global. Ela também lê as de escopo do Environment ou do Deployment do Workload que serve a requisição. Uma Function em um Firewall lê as globais e as de escopo do Firewall dela.
+
+Cada lugar tem um custo. Os Args pertencem à instância, que pertence a uma versão da Application. Args novos só chegam ao tráfego, então, em uma versão nova que uma Release leva. Os Args também têm um limite de tamanho, listado em [Limites de Functions](/pt-br/documentacao/plataforma/functions/limites/v6/), então eles levam configurações, e não dados.
+
+Uma Variable muda sem Release, e o valor novo dela chega às Functions que a leem. Por alguns minutos depois da mudança, algumas requisições ainda leem o valor anterior. Uma Release também deixa de descrever tudo com que uma requisição roda.
+
+Uma requisição que executa esta instância devolve `hello_world`. Para ver como uma Variable é criada e recebe um escopo, consulte [Variáveis de ambiente](/pt-br/documentacao/plataforma/functions/environment-variables/v6/).
+
+---
+
+## Declare toda Network List que o código confere
+
+Toda [Network List](/pt-br/documentacao/plataforma/firewall/network-shield/network-lists/) que o código confere pertence ao campo `dependencies` da versão da Function. A chamada `Azion.networkList.contains()` lê a lista da Release que serve a requisição, e não da Function. Sem a declaração, uma Release que deixa a lista de fora ainda passa pelo build e, quando fica Live, toda chamada lança `NetworkListError`. Com ela, uma Release que leva a versão sem a lista falha no build com `43010`.
+
+Uma versão cujo código confere uma lista a declara em `dependencies`:
+
+```json
+{
+  "dependencies": [
+    {
+      "type": "network_list",
+      "id": <network-list-id>
+    }
+  ]
+}
+```
+
+A API não lê o código, então ela nunca preenche `dependencies` sozinha. Salvar a Function no [Azion Console](https://console.azion.com/) grava em `dependencies` cada lista que o código confere com `Azion.networkList.contains()`. Uma lista que a Function recebe nos Args entra à mão, como descreve [Editor de código](/pt-br/documentacao/plataforma/functions/code-editor/v6/).
+
+A declaração tem um custo: uma versão nova copia as `dependencies` da origem. Uma lista que o código deixa de conferir continua exigida em toda Release até uma versão tirar a entrada dela.
+
+Para conferir a declaração, leia a versão com `?dependencies=true`: a resposta lista cada recurso declarado por tipo, com o nome e as versões dele. Para o mecanismo, consulte [Dependências](/pt-br/documentacao/plataforma/functions/como-funciona/v6/#dependencias).
+
+---
+
+## Restrinja os critérios da regra às requisições que o código atende
+
+Os critérios de uma regra com o behavior Run Function decidem, a cada requisição, se a Function roda. Critérios que batem com todo caminho, como um `${uri}` que começa com `/`, executam a Function em toda requisição que a Application recebe.
+
+Critérios que comparam `${uri}` com _starts with_ e o argumento `/api/` só executam a Function nas requisições abaixo desse caminho. As variáveis e os operadores que um critério pode usar estão em [Rules Engine](/pt-br/documentacao/plataforma/applications/rules-engine/v6/).
+
+Coloque a regra na Request Phase: a API recusa uma regra da Response Phase que executa uma Function JavaScript, com `25052`.
+
+Os critérios também têm um custo. Eles pertencem à versão da Application, então mudá-los depois exige uma versão nova da Application e uma Release. Ler o código também nunca diz quando ele roda, porque só os critérios dizem isso.
+
+Uma requisição fora de `/api/` não bate com os critérios: a regra não executa nada, e a Function nunca vê essa requisição.
+
+---
+
+## Leve cada mudança de código em uma Release
+
+Em um Deployment com a política _Single_, `single_version` na API, só uma Release ativada leva uma versão nova de Function ao tráfego. Salvar uma versão nova ou fazer o build dela deixa as respostas como estavam. Essa Release pode manter a mesma versão da Application e mudar só a versão da Function.
+
+A troca não é instantânea. Por alguns minutos depois da ativação, algumas requisições ainda executam a versão anterior. Escreva cada mudança de forma que as duas versões possam responder lado a lado.
+
+Na política _Latest_, `latest` na API, cada build de uma Function que o Deployment serve cria e ativa uma Release nova. Nela, só faça o build de uma versão que você quer no tráfego.
+
+Uma Release fixa cada versão que leva, então ativar uma Release anterior traz de volta o código anterior. O custo, na _Single_, é uma Release a cada mudança de código, por menor que seja. Para criar uma versão, fazer o build e o deploy dela, consulte [Gerencie versões de recursos](/pt-br/documentacao/fundamentos/gerenciar-versoes/).
+
+Quando a Release fica Live, Azion Console marca a versão nova como **Live** na lista de versões da Function.
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Como Functions funciona" href="/pt-br/documentacao/plataforma/functions/como-funciona/v6/">As versões, as dependências e a cadeia de invocação por trás de cada prática desta página.</DocItem>
+  <DocItem title="Function Instances" href="/pt-br/documentacao/plataforma/applications/functions-instances/v6/">A Function Instance e os Args dela, em formato de referência, dentro de uma versão de Application.</DocItem>
+  <DocItem title="Limites de Functions" href="/pt-br/documentacao/plataforma/functions/limites/v6/">Os limites de Args, de dependências declaradas, de nomes e do tamanho do código.</DocItem>
+  <DocItem title="Solucione problemas de Functions" href="/pt-br/documentacao/plataforma/functions/solucao-de-problemas/v6/">Os sintomas de uma dependência ausente ou de uma mudança que não chega ao tráfego, com a correção.</DocItem>
+</ItemList>
+</FrameBox>
