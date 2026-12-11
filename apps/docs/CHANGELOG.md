@@ -1,5 +1,35 @@
 # Changelog
 
+## [2.12.0](https://github.com/aziontech/docs/compare/docs-v2.11.0...docs-v2.12.0) (2026-12-11)
+
+
+### Features
+
+* **applications:** add the API v6 pages of the Applications section ([#2781](https://github.com/aziontech/docs/issues/2781)) ([ed71a76](https://github.com/aziontech/docs/commit/ed71a7609142a13ec8e624fae0abed86642235e8))
+* **connectors:** add the API v6 pages of the Connectors section ([#2785](https://github.com/aziontech/docs/issues/2785)) ([1ca7668](https://github.com/aziontech/docs/commit/1ca7668dfb7c7598f13bd083b044613487d3cd9b))
+* **custom-pages:** add the API v6 pages of the Custom Pages section ([#2782](https://github.com/aziontech/docs/issues/2782)) ([3054053](https://github.com/aziontech/docs/commit/3054053b3a04e42fc42275d001a608642e64d5aa))
+* **functions:** add the API v6 pages of the Functions section ([#2789](https://github.com/aziontech/docs/issues/2789)) ([44d88fa](https://github.com/aziontech/docs/commit/44d88faba0c82fce9bb14b59d7927defb17ac6ea))
+* **fundamentals:** add the API v6 Environments reference page ([#2793](https://github.com/aziontech/docs/issues/2793)) ([745f059](https://github.com/aziontech/docs/commit/745f059a86b948e1f9cfa99d71320b8b382bb0e8))
+* **fundamentals:** add the API v6 gap notices and the API v6 Buckets and objects page ([#2794](https://github.com/aziontech/docs/issues/2794)) ([cc20669](https://github.com/aziontech/docs/commit/cc2066913dd1ae3656983cec56bbd3a793631147))
+* **fundamentals:** add the What changes in API v6 page ([#2792](https://github.com/aziontech/docs/issues/2792)) ([eabf574](https://github.com/aziontech/docs/commit/eabf574729d2b1056009a365df40a664bb7c4c34))
+* **real-time-events:** add the Threat Activity reference, concept, and investigation guide ([#2795](https://github.com/aziontech/docs/issues/2795)) ([09d0579](https://github.com/aziontech/docs/commit/09d05791104899273a90200e7ab0a14e59fa20a3))
+
+
+### Bug Fixes
+
+* **agent-setup:** correct the MCP auth note and the deploy check in the setup prompt ([#2787](https://github.com/aziontech/docs/issues/2787)) ([be4cb72](https://github.com/aziontech/docs/commit/be4cb724a6cae9c0f1a17b376fa48295b3673837))
+* **agent-setup:** point the agent at the API version of the account ([#2786](https://github.com/aziontech/docs/issues/2786)) ([f711e07](https://github.com/aziontech/docs/commit/f711e0700537580adce73c3c3db35dc8930c229f))
+* **cli:** document the flags that Azion CLI now honors ([#2779](https://github.com/aziontech/docs/issues/2779)) ([f76eaba](https://github.com/aziontech/docs/commit/f76eaba8705b6659996736b3759101b67fa5c4dc))
+* **console:** describe Creation Center in the create and import guides ([#2783](https://github.com/aziontech/docs/issues/2783)) ([055dc25](https://github.com/aziontech/docs/commit/055dc253b8fd9556db4f1e49558faf86750abfeb))
+* **functions:** say when the execution environment of a Function locks ([#2791](https://github.com/aziontech/docs/issues/2791)) ([0c8acbc](https://github.com/aziontech/docs/commit/0c8acbc7c34690ba4b525b91e2950a5e8a5870f2))
+* **nav:** keep a nested node in the v6 menu when its page has a v6 counterpart ([#2784](https://github.com/aziontech/docs/issues/2784)) ([636e10b](https://github.com/aziontech/docs/commit/636e10b09dbace1ae50b795f01f1c6bbbd9543c3))
+* **nav:** open the API v6 page for a reader who chose API v6 ([#2790](https://github.com/aziontech/docs/issues/2790)) ([a9605a8](https://github.com/aziontech/docs/commit/a9605a883ca15596cf64d8c597aaabadb3e7c6e9))
+
+
+### Documentation
+
+* **fundamentals:** add what a Release carries and the Console names to the API v6 deploy model ([#2788](https://github.com/aziontech/docs/issues/2788)) ([9c9dbb9](https://github.com/aziontech/docs/commit/9c9dbb91f87c4af66293f909a802121e187cb6ab))
+
 ## [2.11.0](https://github.com/aziontech/docs/compare/docs-v2.10.3...docs-v2.11.0) (2026-12-07)
 
 
