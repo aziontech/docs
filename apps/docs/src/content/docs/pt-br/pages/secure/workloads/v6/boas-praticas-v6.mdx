@@ -1,0 +1,197 @@
+---
+title: Boas práticas de Workloads
+description: Teste uma Release em um Environment Versioned, mantenha o workload domain fechado, reverta para uma versão conhecida e mantenha o mTLS estrito na API v6.
+meta_tags: 'workloads, best practices, environments, versioned, workload domain, mtls, sni, revert, api v6'
+namespace: documentation_products_workloads_best_practices_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_workloads_best_practices
+permalink: /documentacao/plataforma/workloads/boas-praticas/v6/
+---
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Uma requisição ao seu site encontra primeiro um ponto de entrada, onde o cliente abre uma conexão de Transport Layer Security (TLS). Depois, o ponto de entrada decide qual configuração responde, então um erro nele é público. Uma Release que ninguém abriu pode começar a servir os seus domínios, e um endereço que a Azion gerou pode responder a requisições que você não planejou. Uma verificação de certificados de cliente também pode admitir os clientes que ela existe para recusar.
+
+Na Azion, esse ponto de entrada é um Workload. [Workloads](/pt-br/documentacao/plataforma/workloads/v6/) é um recurso da plataforma que recebe as requisições feitas aos seus domínios na infraestrutura distribuída da Azion. Para o mecanismo por trás de cada prática, consulte [Como Workloads funciona](/pt-br/documentacao/plataforma/workloads/como-funciona/v6/). Para os campos e os limites que as práticas definem, consulte [Configurações de Workload](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/) e [Limites de Workloads](/pt-br/documentacao/plataforma/workloads/limites/v6/).
+
+A Azion salva cada mudança aceita em um Workload como uma nova versão, que depois se propaga pela infraestrutura distribuída da Azion sem tempo garantido. Até lá, uma requisição pode receber a versão anterior, como descreve [De uma mudança ao tráfego](/pt-br/documentacao/plataforma/workloads/como-funciona/v6/#de-uma-mudanca-ao-trafego). Repita cada verificação abaixo até que as respostas concordem.
+
+Cinco práticas vêm a seguir. As três primeiras testam uma Release em um Environment Versioned, mantêm o workload domain fechado e revertem para uma versão conhecida. As duas últimas mantêm o TLS mútuo (mTLS) no modo `enforce` fora dos testes e confirmam que cada cliente envia Server Name Indication (SNI).
+
+---
+
+## Teste uma Release em um Environment Versioned antes da produção
+
+Um [Environment](/pt-br/documentacao/fundamentos/environments/) Versioned (`versioned_urls`) serve cada [Release](/pt-br/documentacao/fundamentos/releases/) ativada do [Deployment](/pt-br/documentacao/fundamentos/deployments/) dele em um endereço próprio, `<release-id>-<name>.azion.run`. Vincule um ao lado do Environment Single que serve os seus domínios. Você pode então abrir uma Release com uma [Application](/pt-br/documentacao/plataforma/applications/v6/), um [Firewall](/pt-br/documentacao/plataforma/firewall/) ou uma [Custom Page](/pt-br/documentacao/plataforma/custom-pages/v6/) com mudanças antes que os seus domínios a sirvam. O custo é um segundo Deployment, porque um Environment Versioned só aceita um Deployment Versioned, e cada Release ativada continua acessível no endereço dela.
+
+Este corpo, enviado em `POST /workspace/workloads`, cria um Workload com dois bindings. O Environment Single recebe um nome em `azion.run`, e o Environment Versioned recebe um nome que começa com `*-`. Substitua cada ID e escolha nomes em `azion.run` que nenhum outro binding usa:
+
+```json
+{
+  "name": "my-workload",
+  "bindings": [
+    {
+      "environment_id": <single-environment-id>,
+      "deployment_id": <single-deployment-id>,
+      "domains": [
+        {
+          "domain": "my-workload-a.azion.run"
+        }
+      ]
+    },
+    {
+      "environment_id": <versioned-environment-id>,
+      "deployment_id": <versioned-deployment-id>,
+      "domains": [
+        {
+          "domain": "*-my-workload-b.azion.run"
+        }
+      ]
+    }
+  ]
+}
+```
+
+A API responde `202`, e cada binding mantém o nome dele, com `certificate` definido como `null`. Para a requisição e a resposta completas, consulte [Requisição de criação](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#requisicao-de-criacao).
+
+Para conferir, requisite `<release-id>-my-workload-b.azion.run` com o ID de uma Release ativada em minúsculas. Ele responde `200`, e `my-workload-b.azion.run`, sem ID de Release, responde `404`.
+
+Quando a Release passar no teste e o Environment Single vincular um Deployment Single, promova a Release para esse Deployment e ative-a lá, como descreve [Promoção](/pt-br/documentacao/fundamentos/releases/#promocao). Uma mudança no próprio Workload, como nas configurações de TLS dele, não carrega Release e se aplica aos dois bindings. Teste esse tipo de mudança em um Workload de staging, como descreve [Infraestrutura](/pt-br/documentacao/plataforma/workloads/como-funciona/v6/#infraestrutura).
+
+---
+
+## Mantenha o workload domain fechado depois que um domínio servir tráfego
+
+A Azion gera um `workload_domain` para cada Workload, no formato `<label>.zone.azionedge.net`. Com `workload_domain_allow_access` definido como `false`, o padrão, esse domínio responde `404`. As requisições então chegam ao Workload pelos domínios que os bindings dele listam. O custo é que um teste pelo `workload_domain` exige que você o abra primeiro, em um Workload que vincula um Environment Single.
+
+Um Workload criado com os padrões já guarda o valor fechado, `"workload_domain_allow_access": false`. Para abrir o `workload_domain` para um teste, envie esta requisição. Substitua o ID do Workload:
+
+```bash
+curl --request PATCH \
+  --url https://api.azion.com/v6/workspace/workloads/<workload-id> \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Token [TOKEN VALUE]' \
+  --header 'Content-Type: application/json' \
+  --data '{
+  "workload_domain_allow_access": true
+}'
+```
+
+A API responde `202` com o Workload em `data`. Este trecho da resposta mostra o campo e a nova versão que a mudança criou:
+
+```json
+{
+  "data": {
+    "workload_domain_allow_access": true,
+    "workload_domain": "<label>.zone.azionedge.net",
+    "version_id": "<version-id>",
+    "version_state": "queued"
+  }
+}
+```
+
+Depois que a mudança se propaga, o `workload_domain` serve o Environment Single do Workload em vez de responder `404`. Quando o teste terminar, envie a mesma requisição com `false`, que exige pelo menos um domínio em um binding. Para a recusa que cada valor pode gerar, consulte [Workload domain](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#workload-domain).
+
+Para conferir, requisite `https://<label>.zone.azionedge.net/`: ele responde `404` enquanto o campo guarda `false`.
+
+---
+
+## Reverta um Workload para uma versão conhecida em vez de reconstruí-lo
+
+Cada mudança que a API aceita cria uma versão do Workload, e o histórico do Workload guarda cada versão. Um revert copia uma versão anterior em uma nova versão atual, com os bindings, os domínios e os certificados dela. Uma requisição traz de volta uma configuração que funcionava, no lugar de uma série de correções. O custo é que o revert restaura a versão inteira, então ele também desfaz cada mudança salva depois dessa versão.
+
+Antes de uma mudança, leia o `version_id` do Workload e guarde-o: essa é a versão para a qual voltar. Azion Console não mostra histórico nem revert de um Workload, então um revert passa pela API. Esta requisição reverte um Workload para essa versão, com um comentário. Substitua os dois IDs:
+
+```bash
+curl --request POST \
+  --url https://api.azion.com/v6/workspace/workloads/<workload-id>/versions/<version-id>/revert \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Token [TOKEN VALUE]' \
+  --header 'Content-Type: application/json' \
+  --data '{
+  "comment": "my-workload revert test"
+}'
+```
+
+A API responde `202` com a nova versão. Este trecho da resposta mostra a versão que ela copiou e o comentário dela:
+
+```json
+{
+  "version_id": "<new-version-id>",
+  "version_state": "queued",
+  "source_version_id": "<version-id>",
+  "build_comment": "Revert from version <version-id>: my-workload revert test"
+}
+```
+
+A nova versão chega a `ready` em segundos e se propaga como qualquer outra mudança. Para conferir, leia o Workload: o `version_id` dele é a nova versão, e os `bindings` dele correspondem à versão que você copiou. Para as requisições que listam e leem o histórico, consulte [Versões e revert](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#versoes-e-revert).
+
+---
+
+## Use mTLS permissive apenas para testes
+
+TLS mútuo ([mTLS](/pt-br/documentacao/plataforma/workloads/mtls/v6/)) é um handshake TLS no qual o cliente também apresenta um certificado. O Workload verifica esse certificado em relação a um certificado de CA confiável, de uma autoridade certificadora (CA) cuja assinatura você aceita. Com `enforce`, um cliente que não apresenta certificado falha no handshake. Com `permissive`, o handshake se completa e a requisição segue, como descreve [Modos de verificação](/pt-br/documentacao/plataforma/workloads/mtls/v6/#modos-de-verificacao).
+
+O objeto `mtls` pertence ao Workload e se aplica a cada domínio de cada binding, então `permissive` em um Workload também chega aos domínios de produção dele. O custo do `enforce` é uma falha sem status HTTP: um cliente sem certificado vê, em vez disso, um erro da biblioteca TLS dele. Esta requisição serve os seus domínios com `enforce`. Substitua o ID do Workload e o ID do certificado de CA confiável:
+
+```bash
+curl --request PATCH \
+  --url https://api.azion.com/v6/workspace/workloads/<workload-id> \
+  --header 'Accept: application/json' \
+  --header 'Authorization: Token [TOKEN VALUE]' \
+  --header 'Content-Type: application/json' \
+  --data '{
+  "mtls": {
+    "enabled": true,
+    "config": {
+      "certificate": <trusted-ca-id>,
+      "verification": "enforce"
+    }
+  }
+}'
+```
+
+A API responde `202` com o Workload em `data`. Este trecho da resposta mostra o objeto `mtls` dele:
+
+```json
+{
+  "data": {
+    "mtls": {
+      "enabled": true,
+      "config": {
+        "certificate": <trusted-ca-id>,
+        "crl": null,
+        "verification": "enforce"
+      }
+    }
+  }
+}
+```
+
+Para um teste, envie `"verification": "permissive"` no mesmo objeto e envie `enforce` de novo quando o teste terminar. Para conferir, leia `mtls.config.verification` na resposta. Com `enforce`, um cliente que não apresenta certificado falha no handshake com o erro que [Erros](/pt-br/documentacao/plataforma/workloads/mtls/v6/#erros) mostra.
+
+---
+
+## Garanta que todo cliente envie SNI
+
+Server Name Indication (SNI) é a extensão de TLS na qual um cliente nomeia o domínio que chama. Cada domínio de um binding carrega o próprio certificado, então um Workload pode apresentar vários certificados. Durante o handshake, o cliente nomeia o domínio que deseja por meio do SNI, e o Workload apresenta o certificado desse domínio. [Certificados por domínio](/pt-br/documentacao/plataforma/workloads/como-funciona/v6/#certificados-por-dominio) descreve essa escolha, que parte de uma configuração do lado do cliente.
+
+O Workload não tem campo para SNI, porque o cliente o envia. Alguns clientes não cabem a você configurar, como o cliente de API de um parceiro. Combine com os responsáveis por cada um deles que o cliente defina o SNI como o domínio que chama. O custo é uma verificação por cliente, fora do seu próprio código.
+
+Para conferir um cliente, leia o certificado que ele recebe. Para um domínio cujo `certificate` guarda um ID, o cliente recebe esse certificado. Para um domínio definido como `null`, ele recebe o certificado da Azion, como descreve [Certificados](/pt-br/documentacao/plataforma/workloads/configuracoes/v6/#certificados). Um cliente que não envia SNI também recebe o certificado da Azion, qualquer que seja o domínio que ele chama.
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Configurações de Workload" href="/pt-br/documentacao/plataforma/workloads/configuracoes/v6/">Cada campo que estas práticas mudam, dos bindings e do workload domain ao mTLS, com os erros por trás deles.</DocItem>
+  <DocItem title="Modelo de deploy" href="/pt-br/documentacao/fundamentos/modelo-de-deploy/">Como uma mudança em uma Application vira uma Release e como essa Release chega aos domínios de um binding.</DocItem>
+  <DocItem title="Certificate Manager" href="/pt-br/documentacao/plataforma/certificate-manager/">Os certificados de servidor que cada domínio apresenta e o certificado de CA confiável contra o qual o mTLS verifica os clientes.</DocItem>
+  <DocItem title="Solucione problemas de Workloads" href="/pt-br/documentacao/plataforma/workloads/solucao-de-problemas/v6/">O que verificar quando um domínio, um binding ou um handshake não se comporta como estas práticas esperam.</DocItem>
+</ItemList>
+</FrameBox>
