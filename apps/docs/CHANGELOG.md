@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.13.0](https://github.com/aziontech/docs/compare/docs-v2.12.0...docs-v2.13.0) (2026-12-12)
+
+
+### Features
+
+* **certificate-manager:** add the API v6 pages of the Certificate Manager section ([#2804](https://github.com/aziontech/docs/issues/2804)) ([5b02e6b](https://github.com/aziontech/docs/commit/5b02e6b008241a2d1611c82041e26086b05aa927))
+* **firewall:** add the API v6 pages of the Firewall section ([#2802](https://github.com/aziontech/docs/issues/2802)) ([54f1f09](https://github.com/aziontech/docs/commit/54f1f09983c77483cc5dd6296d96ba41f12b4b85))
+
 ## [2.12.0](https://github.com/aziontech/docs/compare/docs-v2.11.0...docs-v2.12.0) (2026-12-11)
 
 
