@@ -1,0 +1,807 @@
+---
+title: Change the cache TTL through staging
+description: >-
+  Raise the Max Age of a cache setting in a new version, check it on a staging
+  domain, and publish the same version in production.
+meta_tags: 'cache, ttl, max age, cache settings, versions, draft, release, promote, staging, environments, deployments, workloads, x-cache-valid, azion console, api v6'
+namespace: docs_guides_change_cache_ttl_through_staging
+versions: [v6]
+stage: preview
+counterpart:
+  v4: docs_use_case_edge_caching
+  v3: docs_use_case_edge_caching
+permalink: /documentation/guides/application-performance/cache-and-purge/change-cache-ttl-through-staging/
+---
+
+import DocCardGroup from '@aziontech/webkit/doc-card-group'
+import DocCard from '@aziontech/webkit/doc-card'
+import DocSteps from '@aziontech/webkit/doc-steps'
+import DocStep from '@aziontech/webkit/doc-step'
+import Tabs from '~/components/webkit/Tabs.vue'
+import Code from '~/components/webkit/CodeBlock.vue'
+
+The time to live (TTL) of your cache sets how long your users receive one stored copy of a response. A change to it applies to every user, so you check a new TTL on a staging domain first.
+
+With the override cache behavior, the TTL is the Max Age of a [cache setting](/en/documentation/platform/applications/cache/cache-settings/v6/) in your [Application](/en/documentation/platform/applications/v6/). The change goes into a new [version](/en/documentation/fundamentals/versions/) of the Application. A [Release](/en/documentation/fundamentals/releases/) in a [Deployment](/en/documentation/fundamentals/deployments/) then pins that version, and its activation puts it into traffic.
+
+Staging gets its own [Environment](/en/documentation/fundamentals/environments/), Deployment, and [Workload](/en/documentation/fundamentals/deployments/#workloads-and-environments), the entity that receives the requests sent to your domains. The steps call each one by its stage: the Staging Workload, or the Production Deployment that serves your users. After the check, the same version reaches production with no new build.
+
+Thick arrows carry the publishing of the version. Solid arrows carry the requests of your checks, and dotted arrows carry their responses. Each label starts with the number of its step in the list.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Client"])
+  Draft["Application: draft"]
+  StgWL["Staging Workload"]
+  Ready["Application: ready version"]
+  ProdWL["Production Workload"]
+  StgDep["Staging Deployment"]
+  ProdDep["Production Deployment"]
+  Draft ==>|"1. build"| Ready
+  Ready ==>|"2. Release"| StgDep
+  Client -->|"3. check"| StgWL
+  StgWL -->|"3. Staging Environment binding"| StgDep
+  StgWL -.->|"3. x-cache-valid: 3600"| Client
+  Ready ==>|"4. same version"| ProdDep
+  Client -->|"5. check"| ProdWL
+  ProdWL -->|"5. Production Environment binding"| ProdDep
+  ProdWL -.->|"5. x-cache-valid: 3600"| Client
+```
+
+1. A build turns the draft that holds the new Max Age into a ready version of the Application.
+2. A Release in the Staging Deployment pins that version, and its activation puts it into traffic there.
+3. A binding of the Staging Workload pairs the Staging Environment with that Deployment. The domain of the Staging Workload then answers with the new TTL.
+4. A Release in the Production Deployment pins the same version with no new build. Its activation puts it into traffic.
+5. The Production binding pairs the Production Environment with its Deployment, so the Production Workload answers with the new TTL too.
+
+---
+
+## Prerequisites
+
+<Tabs client:visible sharedStore="interface">
+<Fragment slot="tab.console">Console</Fragment>
+<Fragment slot="tab.api">API</Fragment>
+
+<Fragment slot="panel.console">
+
+### Console
+
+- An Application that a Workload serves in the Production Environment. A rule of the Application applies a cache setting with _Override cache behavior_. The [Cache quickstart](/en/documentation/platform/applications/cache/quickstart/v6/) builds one, with the `static-assets` cache setting at 300 seconds.
+- An active Release of production that carries only the Application and its [Connector](/en/documentation/platform/connectors/v6/). If it also carries a [Firewall](/en/documentation/platform/firewall/v6/) or another resource, use the API path, which adds them to the Release.
+- The path of an object that the rule caches, such as `/static/site.js`, and the domain of the Workload.
+- `curl`, for the checks.
+- Access to [Azion Console](https://console.azion.com/).
+
+</Fragment>
+
+<Fragment slot="panel.api">
+
+### API
+
+- An Application that a Workload serves in the Production Environment. A rule of the Application applies a cache setting with the `override` behavior. The [Cache quickstart](/en/documentation/platform/applications/cache/quickstart/v6/) builds one, with the `static-assets` cache setting at 300 seconds.
+- The path of an object that the rule caches, such as `/static/site.js`, and the domain of the Workload.
+- `curl`, to call the API and for the checks.
+- A personal token, which replaces `[TOKEN VALUE]` in every request. To create one, refer to [Personal tokens](/en/documentation/fundamentals/personal-tokens/).
+- The ID of the Application and of its ready version. `GET https://api.azion.com/v6/workspace/applications` returns them in `id` and `version_id`, with `version_state` at `ready`.
+- The ID of the Production Deployment, from `GET https://api.azion.com/v6/deployments`.
+- The ID of a `single_version` Environment for staging, if your account already has one, from `GET https://api.azion.com/v6/environments`.
+
+</Fragment>
+
+</Tabs>
+
+---
+
+## Create the Staging Environment
+
+The Staging Environment takes the Single deployment policy (`single_version`), as Production does. The policy is fixed when the Environment is created. One Release at a time then answers on its domain. If your account already has a Single Environment for staging, use it and skip this section.
+
+<Tabs client:visible sharedStore="interface">
+
+<Fragment slot="panel.console">
+
+### Console
+
+To create the Environment in Azion Console:
+
+1. Access [Azion Console](https://console.azion.com/) and, in the account menu, select **Environments**.
+2. Select **+ Environment**.
+3. In **Name**, enter `Staging`.
+4. In **Deployment Version Policy**, keep _Single_.
+5. Select **Save**.
+
+Azion Console opens the page of the new Environment, titled Staging.
+
+</Fragment>
+
+<Fragment slot="panel.api">
+
+### API
+
+To create the Environment with the API, send a `POST` request to the Environments of the account:
+
+<Code client:visible lang="bash" code={`curl --request POST \\
+  --url https://api.azion.com/v6/environments \\
+  --header 'Accept: application/json' \\
+  --header 'Authorization: Token [TOKEN VALUE]' \\
+  --header 'Content-Type: application/json' \\
+  --data '{"name": "Staging", "deployment_policy": "single_version"}'`} />
+
+Replace `[TOKEN VALUE]` with your personal token. A `201` returns the Environment in the `queued` state:
+
+```json
+{
+  "data": {
+    "id": 1002,
+    "name": "Staging",
+    "deployment_policy": "single_version",
+    "version_state": "queued"
+  }
+}
+```
+
+The response is an excerpt. Record `id` as `<staging-environment-id>`. The Environment reaches `ready` after the response.
+
+</Fragment>
+
+</Tabs>
+
+---
+
+## Change the TTL in a new version
+
+A ready version of the Application is read-only. The new Max Age goes into a draft that copies the version your Workload serves. This example raises it from 300 to 3,600 seconds.
+
+<Tabs client:visible sharedStore="interface">
+
+<Fragment slot="panel.console">
+
+### Console
+
+To change the Max Age in Azion Console:
+
+1. Access [Azion Console](https://console.azion.com/) > **Applications** > **your Application**.
+2. In the **Versions** tab, select the version that shows **Live**.
+3. Select **New Version**.
+4. In the draft, select the **Cache Settings** tab.
+5. Select the cache setting, such as `static-assets`.
+6. In **Max Age**, enter `3600`.
+7. Select **Save**.
+
+The draft holds the cache setting with a **Max Age** of 3,600 seconds, while the **Live** version keeps 300 seconds.
+
+</Fragment>
+
+<Fragment slot="panel.api">
+
+### API
+
+To change the Max Age with the API, create a draft and change its copy of the cache setting:
+
+<DocSteps>
+  <DocStep title="Create a draft">
+
+  Send a `POST` request to the versions of the Application:
+
+  <Code client:visible lang="bash" code={`curl --request POST \\
+    --url https://api.azion.com/v6/workspace/applications/<application-id>/versions \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]' \\
+    --header 'Content-Type: application/json' \\
+    --data '{"source_version": "<ready-version-id>"}'`} />
+
+  Replace `<application-id>` with the ID of the Application, and `<ready-version-id>` with the ID of its ready version. A `201` returns the draft:
+
+  ```json
+  {
+    "name": "first-application",
+    "version_id": "H8J9K2L3",
+    "version_state": "draft",
+    "source_version_id": "E5F6G7H8"
+  }
+  ```
+
+  The response is an excerpt. Record `version_id` as `<version-id>`.
+
+  </DocStep>
+  <DocStep title="Read the cache settings of the draft">
+
+  The draft copies each cache setting under a new ID, and its rules point to the copy. Send a `GET` request to the cache settings of the draft:
+
+  <Code client:visible lang="bash" code={`curl --request GET \\
+    --url 'https://api.azion.com/v6/workspace/applications/<application-id>/versions/<version-id>/cache_settings?fields=id,name' \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]'`} />
+
+  A `200` lists the cache settings of the draft:
+
+  ```json
+  {
+    "count": 1,
+    "results": [
+      {
+        "id": 45679,
+        "name": "static-assets"
+      }
+    ]
+  }
+  ```
+
+  The response is an excerpt. Record the `id` of the cache setting as `<cache-setting-id>`.
+
+  </DocStep>
+  <DocStep title="Change the Max Age">
+
+  Send a `PATCH` request to the cache setting of the draft, with the new `modules.cache.max_age`:
+
+  <Code client:visible lang="bash" code={`curl --request PATCH \\
+    --url https://api.azion.com/v6/workspace/applications/<application-id>/versions/<version-id>/cache_settings/<cache-setting-id> \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]' \\
+    --header 'Content-Type: application/json' \\
+    --data '{"modules": {"cache": {"max_age": 3600}}}'`} />
+
+  A `200` returns the cache setting:
+
+  ```json
+  {
+    "data": {
+      "id": 45679,
+      "name": "static-assets",
+      "modules": {
+        "cache": {
+          "behavior": "override",
+          "max_age": 3600
+        }
+      }
+    }
+  }
+  ```
+
+  The response is an excerpt. A `PATCH` changes only the fields it sends, so `behavior` and the other values stay as they were.
+
+  </DocStep>
+</DocSteps>
+
+The draft holds the cache setting with a `max_age` of `3600`, while the ready version keeps `300`.
+
+</Fragment>
+
+</Tabs>
+
+---
+
+## Publish the version in staging
+
+The version reaches staging through a Release in the Staging Deployment. A Workload of its own serves that Deployment on its own domain. Staging cannot share the Production Workload: a Workload accepts only one Single Environment.
+
+<Tabs client:visible sharedStore="interface">
+
+<Fragment slot="panel.console">
+
+### Console
+
+To publish the version in staging in Azion Console:
+
+1. Access [Azion Console](https://console.azion.com/) > **Applications** > **your Application**.
+2. In the **Versions** tab, select the draft.
+3. In the footer of the draft, select **Save and deploy**.
+4. In **Workload**, select _New workload_.
+5. In **Environment**, select _Staging_.
+6. In **Version policy**, keep _Single_.
+7. Select **Deploy**.
+8. If Azion Console reports that the domain is already in use:
+
+    a. Select **Edit**.
+
+    b. In **Name**, enter a name for the Workload, such as `<application-name>-staging`.
+
+    c. In **Domain**, enter the same name.
+
+    d. Select **Deploy**.
+
+**Save and deploy** builds the draft first, then opens **Build and deployment**. **Deploy** creates the Workload, its Deployment, and a Release in one action, and Azion Console calls the Deployment **Deployment Settings**.
+
+The new Workload takes the name of the Application and the domain `<application-name>.azion.run`, unless you edited them. A Production Workload that Azion Console created from the name of the Application already uses that domain.
+
+Azion Console opens the **Deployments** tab of the new Workload, where the Release shows **Live** and its domain, `<your-staging-domain>`.
+
+</Fragment>
+
+<Fragment slot="panel.api">
+
+### API
+
+To publish the version in staging with the API:
+
+<DocSteps>
+  <DocStep title="Build the version">
+
+  Send a `POST` request to the build action of the draft:
+
+  <Code client:visible lang="bash" code={`curl --request POST \\
+    --url https://api.azion.com/v6/workspace/applications/<application-id>/versions/<version-id>/build \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]' \\
+    --header 'Content-Type: application/json' \\
+    --data '{"comment": "cache TTL 3600"}'`} />
+
+  Replace `<application-id>` with the ID of the Application, and `<version-id>` with the `version_id` of the draft. A `202` returns the version in the `queued` state:
+
+  ```json
+  {
+    "version_id": "H8J9K2L3",
+    "version_state": "queued",
+    "build_comment": "cache TTL 3600"
+  }
+  ```
+
+  The response is an excerpt. The build finishes after the response.
+
+  </DocStep>
+  <DocStep title="Read the version and its dependencies">
+
+  Send a `GET` request to the version, with `dependencies=true`:
+
+  <Code client:visible lang="bash" code={`curl --request GET \\
+    --url 'https://api.azion.com/v6/workspace/applications/<application-id>/versions/<version-id>?dependencies=true' \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]'`} />
+
+  A `200` returns the version, with the Connector its rule sets in `dependencies`:
+
+  ```json
+  {
+    "version_id": "H8J9K2L3",
+    "version_state": "ready",
+    "dependencies": [
+      {
+        "connectors": [
+          {
+            "id": 12345,
+            "name": "origin-connector",
+            "versions": [
+              {
+                "id": "A1B2C3D4",
+                "state": "ready",
+                "name": "origin-connector"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+  ```
+
+  The response is an excerpt. Repeat the request until `version_state` is `ready`. Record the `id` of the Connector as `<connector-id>`, and the `id` of its version as `<connector-version-id>`.
+
+  </DocStep>
+  <DocStep title="Create the Staging Deployment">
+
+  Send a `POST` request to the Deployments of the account, with the `single_version` policy that the Staging Environment takes. The `binding_policy` field is required, and `STRICT` refuses a Release that swaps the Application for another:
+
+  <Code client:visible lang="bash" code={`curl --request POST \\
+    --url https://api.azion.com/v6/deployments \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]' \\
+    --header 'Content-Type: application/json' \\
+    --data '{"name": "staging-deployment", "binding_policy": "STRICT", "deployment_policy": "single_version"}'`} />
+
+  A `201` returns the Deployment in the `draft` state:
+
+  ```json
+  {
+    "data": {
+      "id": 2002,
+      "name": "staging-deployment",
+      "binding_policy": "STRICT",
+      "deployment_policy": "single_version",
+      "version_state": "draft"
+    }
+  }
+  ```
+
+  The response is an excerpt. Record `id` as `<staging-deployment-id>`. The Deployment stays `draft` until you activate its first Release. A binding to it before that answers `400` with code `33039`.
+
+  </DocStep>
+  <DocStep title="Read the resources of production">
+
+  The Release you promote later replaces the active Release of production. The Production Workload then serves only the versions of the promoted Release. Send a `GET` request to the Releases of the Production Deployment:
+
+  <Code client:visible lang="bash" code={`curl --request GET \\
+    --url 'https://api.azion.com/v6/deployments/<production-deployment-id>/releases?fields=id,traffic_role,resources' \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]'`} />
+
+  Replace `<production-deployment-id>` with the ID of the Production Deployment. A `200` lists the Releases, each with the resources it carries:
+
+  ```json
+  {
+    "count": 1,
+    "results": [
+      {
+        "id": "F6G7H8J9",
+        "resources": [
+          {
+            "resource_id": 1234567,
+            "resource_type": "application",
+            "version_id": "E5F6G7H8"
+          },
+          {
+            "resource_id": 12345,
+            "resource_type": "connector",
+            "version_id": "A1B2C3D4"
+          }
+        ],
+        "traffic_role": "ACTIVE"
+      }
+    ]
+  }
+  ```
+
+  The response is an excerpt. If the `ACTIVE` Release also carries a Firewall or another resource, add it with its version in the next step.
+
+  </DocStep>
+  <DocStep title="Create a Release">
+
+  Send a `POST` request to the Releases of the Staging Deployment, with the new version and the Connector version:
+
+  <Code client:visible lang="bash" code={`curl --request POST \\
+    --url https://api.azion.com/v6/deployments/<staging-deployment-id>/releases \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]' \\
+    --header 'Content-Type: application/json' \\
+    --data '{"resources": [{"resource_type": "application", "resource_id": <application-id>, "version_id": "<version-id>"}, {"resource_type": "connector", "resource_id": <connector-id>, "version_id": "<connector-version-id>"}]}'`} />
+
+  A `202` returns the new Release:
+
+  ```json
+  {
+    "data": {
+      "id": "K3L4M5N6",
+      "state": "draft"
+    }
+  }
+  ```
+
+  Record `id` as `<staging-release-id>`. A Release without the Connector fails its build with `400` and code `43010`, `Dependency Mismatch`.
+
+  </DocStep>
+  <DocStep title="Build the Release">
+
+  Send a `POST` request to the build action of the Release:
+
+  <Code client:visible lang="bash" code={`curl --request POST \\
+    --url https://api.azion.com/v6/deployments/<staging-deployment-id>/releases/<staging-release-id>/build \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]' \\
+    --header 'Content-Type: application/json' \\
+    --data '{}'`} />
+
+  A `202` returns the Release in the `queued` state:
+
+  ```json
+  {
+    "data": {
+      "id": "K3L4M5N6",
+      "state": "queued"
+    }
+  }
+  ```
+
+  The response is an excerpt.
+
+  </DocStep>
+  <DocStep title="Read the state of the Release">
+
+  Send a `GET` request to the Release:
+
+  <Code client:visible lang="bash" code={`curl --request GET \\
+    --url 'https://api.azion.com/v6/deployments/<staging-deployment-id>/releases/<staging-release-id>?fields=id,state' \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]'`} />
+
+  A `200` returns the state of the Release:
+
+  ```json
+  {
+    "data": {
+      "id": "K3L4M5N6",
+      "state": "ready"
+    }
+  }
+  ```
+
+  Repeat the request until `state` is `ready`.
+
+  </DocStep>
+  <DocStep title="Activate the Release">
+
+  Send a `POST` request to the activate action of the Release:
+
+  <Code client:visible lang="bash" code={`curl --request POST \\
+    --url https://api.azion.com/v6/deployments/<staging-deployment-id>/releases/<staging-release-id>/activate \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]' \\
+    --header 'Content-Type: application/json' \\
+    --data '{}'`} />
+
+  A `202` returns the Release:
+
+  ```json
+  {
+    "data": {
+      "id": "K3L4M5N6",
+      "state": "ready"
+    }
+  }
+  ```
+
+  The Release serves the traffic of the Staging Deployment, and the Deployment is now `ready`.
+
+  </DocStep>
+  <DocStep title="Create the Staging Workload">
+
+  Send a `POST` request to the Workloads of the account. Its one binding pairs the Staging Environment with the Staging Deployment:
+
+  <Code client:visible lang="bash" code={`curl --request POST \\
+    --url https://api.azion.com/v6/workspace/workloads \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]' \\
+    --header 'Content-Type: application/json' \\
+    --data '{"name": "staging-workload", "bindings": [{"environment_id": <staging-environment-id>, "deployment_id": <staging-deployment-id>}]}'`} />
+
+  A `202` returns the Workload, and its binding lists the domain that Azion generates for it:
+
+  ```json
+  {
+    "data": {
+      "id": 56790,
+      "name": "staging-workload",
+      "bindings": [
+        {
+          "deployment_id": 2002,
+          "environment_id": 1002,
+          "domains": [
+            {
+              "domain": "<your-staging-domain>",
+              "certificate": null
+            }
+          ]
+        }
+      ]
+    }
+  }
+  ```
+
+  The response is an excerpt. Record `bindings[].domains[].domain` as `<your-staging-domain>`. A binding of the Staging Environment on the Production Workload answers `400` with code `33042`, `Single Version Environment Limit`.
+
+  </DocStep>
+</DocSteps>
+
+The Staging Workload serves the new version on its own domain.
+
+</Fragment>
+
+</Tabs>
+
+---
+
+## Check the TTL in staging
+
+The Staging Workload answers with the new TTL, while the Production Workload still answers with the earlier one. A request with the `Pragma: azion-debug-cache` header returns the TTL that applies to the response in `x-cache-valid`, in seconds. For the other headers of that response, refer to [Check the cache status of a response](/en/documentation/guides/application-performance/cache-and-purge/check-page-cache-time/).
+
+This section needs only `curl`, whichever interface you used. Request the object on the staging domain twice in one command, so both requests travel on the same connection:
+
+<Code client:visible lang="bash" code={`curl -si -H "Pragma: azion-debug-cache" https://<your-staging-domain>/static/site.js https://<your-staging-domain>/static/site.js | grep -aiE '^x-cache(-valid)?:'`} />
+
+Replace `<your-staging-domain>` with the domain of the Staging Workload, and `/static/site.js` with the path of your object in both URLs. The command prints two headers per response:
+
+```text
+x-cache: MISS from 192.0.2.10 with HTTP/2.0
+x-cache-valid: 3600
+x-cache: HIT from 192.0.2.10 with HTTP/2.0
+x-cache-valid: 3600
+```
+
+`x-cache-valid: 3600` shows that the new Max Age applies on staging. Traffic can change some time after your last change to staging. If staging does not report `3600`, wait and run the command again.
+
+Request the same object on the domain of the Production Workload:
+
+<Code client:visible lang="bash" code={`curl -si -H "Pragma: azion-debug-cache" https://<your-production-domain>/static/site.js https://<your-production-domain>/static/site.js | grep -aiE '^x-cache(-valid)?:'`} />
+
+Replace `<your-production-domain>` with the domain of the Production Workload, and `/static/site.js` with the path of your object in both URLs. The command prints two headers per response:
+
+```text
+x-cache: MISS from 192.0.2.10 with HTTP/2.0
+x-cache-valid: 300
+x-cache: HIT from 192.0.2.10 with HTTP/2.0
+x-cache-valid: 300
+```
+
+Production still serves the earlier version, with 300 seconds.
+
+---
+
+## Publish the same version in production
+
+The version you checked reaches production with no new build. A Release in the Production Deployment pins that same version, and its activation puts it into traffic.
+
+<Tabs client:visible sharedStore="interface">
+
+<Fragment slot="panel.console">
+
+### Console
+
+To publish the version in production in Azion Console:
+
+1. Access [Azion Console](https://console.azion.com/) > **Applications** > **your Application**.
+2. In the **Versions** tab, open the actions menu of the version you published in staging.
+3. Select **Promote version**.
+4. In **Workload**, which shows the Staging Workload, select **Change**.
+5. Select the Production Workload.
+6. In **Environment**, keep _Production_.
+7. Select **Deploy**.
+
+**Deploy** creates a Release with that version in the Production Deployment and puts it into traffic in one action. Azion Console opens the **Deployments** tab of the Production Workload, with the new Release **Live** and the earlier ones **Inactive**.
+
+</Fragment>
+
+<Fragment slot="panel.api">
+
+### API
+
+To publish the version in production with the API, promote the Staging Release, then activate the new Release:
+
+<DocSteps>
+  <DocStep title="Promote the Release">
+
+  Send a `POST` request to the promote action of the Staging Release:
+
+  <Code client:visible lang="bash" code={`curl --request POST \\
+    --url https://api.azion.com/v6/deployments/<staging-deployment-id>/releases/<staging-release-id>/promote \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]' \\
+    --header 'Content-Type: application/json' \\
+    --data '{"target_deployment_id": <production-deployment-id>}'`} />
+
+  Replace `<production-deployment-id>` with the ID of the Production Deployment. Send it as a number. A `202` returns the new Release in the Production Deployment, in the `queued` state:
+
+  ```json
+  {
+    "data": {
+      "id": "P7Q8R9S2",
+      "state": "queued"
+    }
+  }
+  ```
+
+  Record `id` as `<production-release-id>`. The new Release carries the same versions as the Staging Release, with no new build of them.
+
+  </DocStep>
+  <DocStep title="Read the promoted Release">
+
+  Send a `GET` request to the new Release:
+
+  <Code client:visible lang="bash" code={`curl --request GET \\
+    --url 'https://api.azion.com/v6/deployments/<production-deployment-id>/releases/<production-release-id>?fields=id,state,traffic_role,origin' \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]'`} />
+
+  A `200` returns the Release:
+
+  ```json
+  {
+    "data": {
+      "id": "P7Q8R9S2",
+      "traffic_role": "INACTIVE",
+      "origin": {
+        "type": "promotion",
+        "source_environment_id": null,
+        "source_release_id": "K3L4M5N6",
+        "promoted_from": 2002
+      },
+      "state": "ready"
+    }
+  }
+  ```
+
+  Repeat the request until `state` is `ready`. The `INACTIVE` role means the Release serves no traffic until you activate it.
+
+  </DocStep>
+  <DocStep title="Activate the Release">
+
+  Send a `POST` request to the activate action of the new Release:
+
+  <Code client:visible lang="bash" code={`curl --request POST \\
+    --url https://api.azion.com/v6/deployments/<production-deployment-id>/releases/<production-release-id>/activate \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]' \\
+    --header 'Content-Type: application/json' \\
+    --data '{}'`} />
+
+  A `202` returns the Release:
+
+  ```json
+  {
+    "data": {
+      "id": "P7Q8R9S2",
+      "state": "ready"
+    }
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Check the traffic role of each Release">
+
+  Send a `GET` request to the Releases of the Production Deployment:
+
+  <Code client:visible lang="bash" code={`curl --request GET \\
+    --url 'https://api.azion.com/v6/deployments/<production-deployment-id>/releases?fields=id,state,traffic_role' \\
+    --header 'Accept: application/json' \\
+    --header 'Authorization: Token [TOKEN VALUE]'`} />
+
+  A `200` lists the Releases of the Production Deployment:
+
+  ```json
+  {
+    "count": 2,
+    "results": [
+      {
+        "id": "F6G7H8J9",
+        "traffic_role": "INACTIVE",
+        "state": "ready"
+      },
+      {
+        "id": "P7Q8R9S2",
+        "traffic_role": "ACTIVE",
+        "state": "ready"
+      }
+    ]
+  }
+  ```
+
+  The response is an excerpt. The promoted Release is `ACTIVE` and serves the traffic of the Production Deployment, and the earlier one is `INACTIVE`.
+
+  </DocStep>
+</DocSteps>
+
+The Production Workload serves the version you checked in staging.
+
+</Fragment>
+
+</Tabs>
+
+---
+
+## Check the TTL in production
+
+The Production Workload now answers with the new TTL, the value you checked on staging. A copy that Azion stored before the change keeps its earlier TTL until it expires. A `HIT` from that copy still reports `300`.
+
+To skip the earlier copy, request an object that the rule caches and no earlier check requested:
+
+<Code client:visible lang="bash" code={`curl -si -H "Pragma: azion-debug-cache" https://<your-production-domain>/static/app.js https://<your-production-domain>/static/app.js | grep -aiE '^x-cache(-valid)?:'`} />
+
+Replace `<your-production-domain>` with the domain of the Production Workload, and `/static/app.js` with that object in both URLs. The command prints two headers per response:
+
+```text
+x-cache: MISS from 192.0.2.10 with HTTP/2.0
+x-cache-valid: 3600
+x-cache: HIT from 192.0.2.10 with HTTP/2.0
+x-cache-valid: 3600
+```
+
+For about 2 minutes after the activation, a server can still store a new copy with the earlier TTL. If the command reports `300`, wait and run it again with another object. `x-cache-valid: 3600` shows that production now applies the Max Age you checked on staging.
+
+---
+
+## Next steps
+
+<DocCardGroup cols={2}>
+  <DocCard title="Releases" href="/en/documentation/fundamentals/releases/" label="Activate the earlier Release of production to go back to the TTL it served." />
+  <DocCard title="Real-Time Purge" href="/en/documentation/platform/applications/cache/real-time-purge/v6/" label="Remove the copies stored with the earlier TTL before they expire." />
+  <DocCard title="Cache settings" href="/en/documentation/platform/applications/cache/cache-settings/v6/" label="Look up the bounds of Max Age and every other field of a cache setting." />
+  <DocCard title="Environments" href="/en/documentation/fundamentals/environments/" label="Look up the fields of an Environment, such as its robots policy and its protection." />
+</DocCardGroup>
