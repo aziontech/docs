@@ -519,12 +519,18 @@ function toMenuNodes(
 				: versions;
 
 		if (children?.length) {
-			// A parent stays in the menu of a version where its page has a counterpart: no row can
-			// stand in for a parent, so its Overview row leads to the counterpart instead.
+			// A parent stays in the menu of an opt-in version where its page has a counterpart: no row
+			// can stand in for a parent, so its Overview row leads to the counterpart instead. A parent
+			// of an opt-in version alone stays out of the other menus, even with a counterpart there.
 			const parentVersions =
 				served && versionHrefs
 					? sortVersions([
-							...new Set([...served, ...(Object.keys(versionHrefs) as PlatformVersion[])]),
+							...new Set([
+								...served,
+								...(Object.keys(versionHrefs) as PlatformVersion[]).filter((version) =>
+									OPT_IN_VERSION_IDS.includes(version)
+								),
+							]),
 						])
 					: served;
 			if (href && !node.landing) {

@@ -387,6 +387,29 @@ describe('platform versions', () => {
 				},
 			},
 		],
+		[
+			'model',
+			{
+				en: {
+					permalink: '/documentation/product/model/',
+					title: 'Model',
+					versions: ['v6'],
+					stage: 'preview',
+					counterpart: { v4: 'apps' },
+				},
+			},
+		],
+		[
+			'model_versions',
+			{
+				en: {
+					permalink: '/documentation/product/model/versions/',
+					title: 'Model versions',
+					versions: ['v6'],
+					stage: 'preview',
+				},
+			},
+		],
 	]);
 	const tree = navTree.parse({
 		id: 'product',
@@ -409,6 +432,11 @@ describe('platform versions', () => {
 							{ page: 'balancer_v6', label: { en: 'Overview' }, hidden: true },
 							{ page: 'balancer_quickstart' },
 						],
+					},
+					{
+						page: 'model',
+						segment: { en: 'model' },
+						items: [{ page: 'model_versions' }],
 					},
 					{ href: 'https://api.example.com/', label: { en: 'Reference' }, versions: ['v3', 'v4'] },
 					{ href: 'https://api.example.com/v6', label: { en: 'Reference' }, versions: ['v6'] },
@@ -490,6 +518,14 @@ describe('platform versions', () => {
 			'Overview',
 			'Balancer quickstart',
 		]);
+	});
+
+	test('a v6 parent whose page has a v4 counterpart stays out of the v4 menu', () => {
+		const parent = row('Model');
+		expect(parent.versions).toEqual(['v6']);
+		const overview = parent.children![0];
+		expect(overview.versions).toEqual(['v6']);
+		expect(overview.versionHrefs).toEqual({ v4: '/en/documentation/product/apps/' });
 	});
 
 	test('on the v6 page of a parent, the parent opens and its Overview row is the active one', () => {
