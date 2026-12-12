@@ -1,0 +1,255 @@
+---
+title: How Firewall works
+description: >-
+  Follow a request through a Firewall version, from the Release that puts it in
+  traffic to the decision, and see where WAF and Network Shield act on it.
+meta_tags: 'firewall, how it works, api v6, versions, release, dependencies, rules engine, criteria, behaviors, waf, network shield, network lists, functions'
+namespace: documentation_products_firewall_how_it_works_v6
+permalink: /documentation/platform/firewall/how-it-works/v6/
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_firewall_how_it_works
+  v3: documentation_products_firewall_how_it_works
+---
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+A request to a website or an API can be stopped before the application behind it receives it. A checkpoint in front of the application reads the address the request comes from, the path it asks for, and the headers it sends. When the request meets a condition you wrote, it receives the action attached to that condition, and otherwise it continues to the application unchanged.
+
+On Azion, that checkpoint is a Firewall. [Firewall](/en/documentation/platform/firewall/v6/) is a Platform Resource that inspects the requests to your Workloads before your Application receives them, on Azion's distributed infrastructure. Its conditions and actions are the rules of [Rules Engine for Firewall](/en/documentation/platform/firewall/rules-engine/v6/), and each rule pairs criteria with behaviors. A Firewall keeps those rules in versions, and a [Release](/en/documentation/fundamentals/releases/) puts one ready version of it in traffic.
+
+Three nested Platform Resources widen what a rule can decide. With [Web Application Firewall (WAF)](/en/documentation/platform/firewall/waf/v6/), a rule applies a rule set that scores a request against known attack patterns. With [Network Shield](/en/documentation/platform/firewall/network-shield/v6/), a rule compares the client address with a list. [Bot Manager](/en/documentation/platform/firewall/bot-manager/) weighs whether the client behind a request is a script or a person.
+
+This page covers the mechanisms rather than the fields: every criterion, operator, and behavior is on Rules Engine for Firewall, and every bound is on [Firewall limits](/en/documentation/platform/firewall/limits/v6/). The sections cover the path a request travels, versions and Releases, how rules run, and what the client receives. They then cover the switches on a Firewall, Functions on a Firewall, and observability, and WAF, Network Shield, and Bot Manager close the page.
+
+---
+
+## The path a request travels
+
+A Firewall inspects a request only through the Release that serves the Workload. A Workload's [binding](/en/documentation/fundamentals/deploy-model/#how-the-resources-connect) for an Environment sets a [Deployment](/en/documentation/fundamentals/deployments/). The Live Release of that Deployment, the Release that serves its traffic, pins one ready version of the Application and at most one of the Firewall. A Firewall that no Live Release carries inspects no request.
+
+A Firewall carries no domain of its own. One Firewall version can sit in the Releases of several Deployments, and the Workloads of each one then get the same rules.
+
+The diagram follows one request, from the Workload it reaches to the answer it receives. Solid arrows carry the request, and dotted arrows carry the response. Each label starts with the number of its step below.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Client"])
+  WL["Workload"]
+  FW["Firewall: pinned version"]
+  Rule["Firewall: rule"]
+  App["Application: pinned version"]
+  Client -->|"1. request"| WL
+  WL -->|"1. request"| FW
+  FW -->|"2. next rule"| Rule
+  Rule -->|"3. no match, or WAF passes"| FW
+  Rule -.->|"4. Firewall answer"| Client
+  FW -->|"5. request"| App
+  App -.->|"6. response"| Client
+```
+
+1. A client requests a domain of a Workload. The Live Release of the Deployment that serves it sets the Firewall version that takes the request first.
+2. The Firewall runs the rules of that version in order, and for each rule it compares the rule's criteria with the request.
+3. A rule whose criteria do not match applies nothing, and the next rule runs. A rule whose criteria match applies its behaviors in order, and after a _Set WAF_ that does not block the request, the next rule runs.
+4. A behavior that stops the request, such as a deny, answers the client, and no later rule runs for that request.
+5. A request that no rule stops reaches the Application version that the same Release pins.
+6. The Application processes the request, and its response reaches the client.
+
+The refusal happens in the Firewall, so the Application never receives a request that a rule stops. For example, a rule that denies the addresses of a Network List answers `403` to each of them, and none of those requests reaches the Application.
+
+The cost is that order decides. The first rule that stops a request settles it, so where a rule sits matters as much as what it says.
+
+---
+
+## Versions and Releases
+
+A Firewall keeps its configuration in [versions](/en/documentation/fundamentals/versions/), and only a ready version can serve traffic. A version holds the name, the switches, the `debug` setting, the rules with their order, and the Function Instances. Every change lands in a draft, and a build turns the draft into a ready version, which refuses later changes with `409` and code `10105`.
+
+A new version starts as a copy of a ready version: the one that `source_version` names, or the newest ready version when the request names none. The copy carries the rules in the same order and the Function Instances with their arguments, under new IDs, and each copied rule runs the copied instance. A rule runs only a Function Instance of its own version, and naming the instance of another version fails with `400` and code `25030`.
+
+The paths without a version, such as `/workspace/firewalls/<firewall-id>/request_rules`, change the newest version when it is a draft. When the newest version is ready, they create a draft from it and change that draft. API v6 has no path that copies one Firewall into another: a new version copies only a version of the same Firewall. For how a change lands on every resource, refer to [Changes to a resource](/en/documentation/fundamentals/versions/#changes-to-a-resource).
+
+### What a Release carries for a Firewall
+
+A Release carries the Firewall version beside the Application version, and each resource that version uses goes in as a [dependency](/en/documentation/fundamentals/deploy-model/#what-a-release-carries). The dependencies of a Firewall version are the WAF of a _Set WAF_ behavior, the Network List of a _Network_ criterion, and the Function of a Function Instance. Each dependency has versions of its own. A Release that leaves one out is still created, but its build fails with `400` and code `43010`, which names the missing types.
+
+Read with `dependencies=true`, a Firewall version lists the WAFs, Network Lists, and Functions it uses, each with its versions. The Release then names one version of each. For a Network List that Azion maintains, such as Azion IP Tor Exit Nodes, the Release can name the tag `latest` instead of a version ID.
+
+Thick arrows carry a configuration on its way to traffic, apart from any request. Each label starts with the number of its step below.
+
+```mermaid
+%%{init: {"layout": "elk", "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Draft["Firewall: draft"]
+  Ready["Firewall: ready version"]
+  WAF["WAF: ready version"]
+  NL["Network List: ready version"]
+  Rel["Release"]
+  Dep["Deployment"]
+  WL["Workload"]
+  Draft ==>|"1. build"| Ready
+  Ready ==>|"2. pinned"| Rel
+  WAF ==>|"3. dependency"| Rel
+  NL ==>|"3. dependency"| Rel
+  Rel ==>|"4. activate"| Dep
+  Dep ==>|"5. Live Release"| WL
+```
+
+1. A build turns the draft of the Firewall into a ready version.
+2. A Release in the Deployment pins that Firewall version beside the Application version.
+3. The Release also pins a version of each WAF and Network List that the Firewall version uses, and of each Function its instances run.
+4. An activation makes that Release the Live Release of the Deployment.
+5. Each Workload whose binding sets that Deployment now runs the pinned Firewall version on its requests.
+
+### When a change reaches traffic
+
+A new version of the Firewall or of a dependency reaches traffic only in a new Release, because a Release pins each version. In a Deployment with the _Single_ policy (`single_version`), a ready Network List version that no Live Release carries changes no answer. The Live Release keeps serving the version it pins. In a Deployment with the _Latest_ policy (`latest`), a build of a new WAF or Network List version creates and activates a new Release with it.
+
+For example, adding an address to a blocklist takes a new version of the Network List, a build, and a Release that carries the new version. Until that Release is Live, the address still passes.
+
+A Release does not reach every data center at the same moment. After an activation, the Firewall of the new Release starts answering in about a minute. For a few minutes after that, some requests can still get the previous Release. Check a change by repeating the request until the answers agree, never by one request.
+
+The cost is a step on every change: a rule edit serves nothing until a build and a Release, even for a list that changes often. In return, the Live Release names the exact version of the Firewall and of each dependency, and an earlier Release can serve again, as [Rollback](/en/documentation/fundamentals/releases/#rollback) describes.
+
+---
+
+## How rules run
+
+A rule pairs criteria, the conditions a request must meet, with behaviors, the actions taken when it meets them. The criteria sit in blocks: inside a block, the first criterion opens with `if`, and each next one joins it with `and` or `or`. When the criteria match, the rule applies its behaviors in order, and when they do not, the rule applies nothing. For every criterion, operator, and behavior, refer to [Rules Engine for Firewall](/en/documentation/platform/firewall/rules-engine/v6/).
+
+### Rule order
+
+A Firewall version runs its rules by their `order`, which starts at `0` and follows the order in which the rules were created. A request to `PUT …/versions/<version-id>/request_rules/order` with the IDs of every rule of that version sets a new order, and the order belongs to that version.
+
+Rule order also sets the order in which WAF, Network Shield, and Functions act on a request, because each of them acts only through a rule. Network Shield acts through the _Network_ criterion, WAF through _Set WAF_, and Functions through _Run Function_.
+
+### Behaviors that end the list
+
+_Deny (403 Forbidden)_ and _Drop (Close Without Response)_ are final: a behavior placed after either one in the same rule fails with `400` and code `25010`. A rule that runs a Function Instance and then denies the request is valid. A rule takes _Set WAF_ only once, and a second one fails with `25011`.
+
+### Rate limits
+
+_Set Rate Limit_ counts requests per second or per minute, as its `type` sets. It counts them per client IP address (`client_ip`) or across all clients (`global`), as its `limit_by` sets.
+
+A request over the rate is not always refused at once, because the rate comes with a burst, `maximum_burst_size`. For example, with a rate of one request per second and a burst of one, requests sent one after another are served. Only requests that arrive at the same time, beyond the burst, receive `429`.
+
+A refused request carries `retry-after: 1` with a per-second rate, and no response carries an `x-ratelimit-` header. For the fields and their ranges, refer to [Rules Engine for Firewall](/en/documentation/platform/firewall/rules-engine/v6/).
+
+---
+
+## What the client receives
+
+The behavior that stops a request decides what the client receives, and a request that no rule stops receives the Application's response:
+
+| Outcome | API value | What the client receives |
+| --- | --- | --- |
+| _Deny (403 Forbidden)_ | `deny` | `403` and Azion's default error page |
+| _Drop (Close Without Response)_ | `drop` | No HTTP response: no status line, no headers, and no body |
+| _Set Rate Limit_, beyond the burst | `set_rate_limit` | `429`, with `retry-after: 1` on a per-second rate |
+| _Set Custom Response_ | `set_custom_response` | The status code, content type, and body the behavior sets, with a status from 200 to 499 |
+| _Set WAF_ in _Blocking_, for a request the WAF blocks | `set_waf` | `403` and the default error page, headed **Forbidden** |
+| _Run Function_ | `run_function` | Whatever the Function does, such as a header it adds to the response |
+| No rule stops the request | — | The Application's response |
+
+A dropped request reaches `curl` as an error rather than as a status, with exit code `92` over HTTP/2 and `52` over HTTP/1.1. A script that reads the status code gets `000`, and a browser shows a connection error rather than an Azion page.
+
+Deny and drop differ in what the client learns. A deny tells the client it was refused, and the error page shows a request ID that a person blocked by mistake can report. A drop tells the client nothing, so an automated client has no status to react to, and a person blocked by mistake has nothing to report.
+
+---
+
+## Switches on a Firewall
+
+A Firewall version decides with the criteria and behaviors that its switches make available. The switches are the `modules` object of the version, and a Firewall created with only a name starts with these values:
+
+| Switch | API field | On a new Firewall |
+| --- | --- | --- |
+| DDoS Protection | `modules.ddos_protection.enabled` | On, and read-only |
+| Functions | `modules.functions.enabled` | On |
+| Network Shield | `modules.network_protection.enabled` | On |
+| WAF | `modules.waf.enabled` | Off |
+
+DDoS Protection cannot be turned off, and Azion Console tags its switch **Automatically enabled in all accounts**. Each of the other three gates what a rule can use:
+
+| Switch | What only it adds to a rule |
+| --- | --- |
+| WAF | The criteria on request headers, `${request_args}`, and `${request_method}` |
+| Network Shield | The criterion _Network_, `${network}` in the API |
+| Functions | The behavior _Run Function_ |
+
+The criteria `${host}`, `${request_uri}`, and `${scheme}`, and every behavior other than _Run Function_, need any one of the three switches. That includes _Set WAF_, which the API accepts on a version with WAF off and another switch on. With WAF, Network Shield, and Functions all off, the API refuses every rule with `400` and code `25047`, even a _Deny (403 Forbidden)_ rule on `${request_uri}`.
+
+Gating keeps a rule from depending on a nested Platform Resource that the Firewall does not run. The cost is that rules and switches depend on each other in both directions. A rule that uses an option whose switch is off fails with `25047`. Turning Network Shield off while a rule of the version uses the _Network_ criterion fails with `400` and code `24005`, which names those rules.
+
+---
+
+## Functions on a Firewall
+
+A Function on a Firewall runs in the request phase, the only phase a Firewall has: its rules are all request rules. Three entities stand between a Function and a request:
+
+- The Function, which declares the `firewall` execution environment.
+- A Function Instance in the Firewall version, which carries the arguments.
+- A rule of the same version, whose _Run Function_ behavior runs that instance.
+
+When the rule's criteria match, Azion Runtime runs the Function on the request. For example, a Function that calls `addResponseHeader` adds that header to the response of every request the rule matches, with a value taken from the instance's arguments. For the methods a Firewall Function calls on the request, refer to [Functions for Firewall](/en/documentation/platform/firewall/functions/v6/).
+
+An instance created without arguments copies the default arguments of the Function, and an instance that sets arguments keeps only what it sets. A Function created for the `application` execution environment cannot be instantiated on a Firewall: the API refuses it with `29001`. For the fields of an instance and the bounds on its arguments, refer to [Function instances for Firewall](/en/documentation/platform/firewall/functions-instances/v6/).
+
+The instance lives in the Firewall version, and the Function is a dependency of that version. A Release that carries the Firewall version therefore pins a version of the Function too. A build of a new Function version reaches traffic only in a new Release.
+
+---
+
+## Observability
+
+A Firewall decision leaves little in the response. Every response the Firewall answers or lets through carries an `x-azion-request-id` header. Azion's default error page repeats that ID in its Request ID row, beside a Your IP row with the client address. No header names the Firewall, the rule, or the list that decided, and a dropped request carries no header at all.
+
+Keeping the rule out of the response means a client cannot learn which rule stopped it. A person blocked by mistake can still report what the response carries: the status and the request ID.
+
+---
+
+## WAF
+
+A request can carry an attack in its query string, in a header, or in the body it posts. A web application firewall reads those parts before the application does and weighs what it finds against known attack patterns. When the evidence adds up, it refuses the request, and otherwise the request reaches the application unchanged.
+
+On a Firewall, WAF acts through a rule: a _Set WAF_ behavior applies one WAF in one mode, and the rule's criteria decide which requests that WAF scores. A WAF keeps its rule set and its exceptions in versions of its own, and a Release pins the WAF version as a dependency of the Firewall version. A new WAF version, such as one with a new exception, therefore reaches traffic only in a new Release.
+
+For where WAF acts on a request, refer to the [WAF overview](/en/documentation/platform/firewall/waf/v6/#request-path), and for how it scores a request, to [Scoring and modes](/en/documentation/platform/firewall/waf/scoring-and-modes/v6/).
+
+---
+
+## Network Shield
+
+Some traffic is unwanted because of where it comes from rather than what it asks for. The source can be one address that abused a login form, a whole network, or a country your service does not operate in. Blocking by origin compares the client address of each request with a list and refuses a match before the application receives it. The list can change as often as the threats do, while the rule that reads it stays the same.
+
+On a Firewall, Network Shield acts through one criterion of a rule: the _Network_ criterion, `${network}` in the API, compares the client address with a [Network List](/en/documentation/platform/firewall/network-shield/network-lists/v6/). The rule's behavior decides what happens to a request that matches, and a Network List decides nothing on its own. A Network List keeps its items in versions, and a Release pins the list version as a dependency of the Firewall version that uses it.
+
+For where Network Shield acts on a request, refer to the [Network Shield overview](/en/documentation/platform/firewall/network-shield/v6/#request-path), and for how a list matches a client address, to [List matching](/en/documentation/platform/firewall/network-shield/list-matching/v6/).
+
+---
+
+## Bot Manager
+
+A script and a person reach an application the same way, over HTTP, and the request is all there is to tell them apart. Bot management weighs the evidence one request carries: the headers it sends, the address it comes from, and the session it presents. When the evidence reaches a score you set, the request is acted on, and under that score the application receives the request unchanged.
+
+On a Firewall, Bot Manager acts as a Function Instance that a rule's _Run Function_ behavior runs. The rule's criteria decide which requests are scored at all. [Bot Manager Lite](/en/documentation/platform/firewall/bot-manager/bot-manager-lite/) is its self-serve edition, installed from Azion Marketplace.
+
+:::note
+Installing Bot Manager Lite from Azion Marketplace is not available in API v6. It is available in API v4.
+:::
+
+For how Bot Manager builds a score and acts on it, refer to [Bot scoring](/en/documentation/platform/firewall/bot-manager/bot-scoring/).
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Rules Engine for Firewall" href="/en/documentation/platform/firewall/rules-engine/v6/">Every criterion, operator, and behavior a rule combines, and the fields behind the rule order on this page.</DocItem>
+  <DocItem title="Function instances for Firewall" href="/en/documentation/platform/firewall/functions-instances/v6/">The fields and arguments of an instance in a Firewall version, and the Run Function behavior that runs it.</DocItem>
+  <DocItem title="Firewall limits" href="/en/documentation/platform/firewall/limits/v6/">The bounds these mechanisms operate within, for the Firewall and for WAF and Network Shield.</DocItem>
+  <DocItem title="Releases" href="/en/documentation/fundamentals/releases/">How a Release pins the Firewall version and its dependencies, and how it reaches traffic.</DocItem>
+</ItemList>
+</FrameBox>
