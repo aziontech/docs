@@ -1,0 +1,141 @@
+---
+title: Correspondência de listas
+description: >-
+  Veja como uma Network List corresponde ao endereço do cliente, quais itens uma
+  gravação mantém e como uma versão nova da lista chega ao tráfego por uma Release.
+meta_tags: 'network shield, network lists, list matching, ip cidr, asn, countries, blocklist, expiration date, comments, tor exit nodes, versions, release, api v6'
+namespace: documentation_products_network_shield_how_it_works_v6
+permalink: /documentacao/plataforma/firewall/network-shield/correspondencia-de-listas/v6/
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_network_shield_how_it_works
+  v3: documentation_products_network_shield_how_it_works
+---
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Bloquear requisições pela origem compara o endereço de cada cliente com uma lista de endereços, redes ou países. A regra que lê a lista então age sobre cada cliente que a lista cobre, como recusar a requisição antes que a aplicação a receba.
+
+Na Azion, essa lista é uma [Network List](/pt-br/documentacao/plataforma/firewall/network-shield/network-lists/v6/), e uma regra de [Firewall](/pt-br/documentacao/plataforma/firewall/v6/) a lê pelo critério _Network_. Para saber onde Network Shield faz essa comparação em uma requisição, consulte a [visão geral do Network Shield](/pt-br/documentacao/plataforma/firewall/network-shield/v6/#caminho-da-requisicao). As seções cobrem a comparação do endereço do cliente e a expiração e as anotações de um item. Depois cobrem uma lista por trás de muitas regras e as listas mantidas pela Azion.
+
+---
+
+## Comparação do endereço do cliente
+
+O critério _Network_, `${network}` na API, compara um valor com uma Network List: o endereço do cliente, tal como a infraestrutura da Azion o recebe. O critério precisa do switch do Network Shield ligado na versão do Firewall, como descreve [Switches em um Firewall](/pt-br/documentacao/plataforma/firewall/como-funciona/v6/#switches-em-um-firewall).
+
+Uma Network List guarda itens de um único tipo, e o tipo define o formato de cada item:
+
+- _IP/CIDR_ (`ip_cidr`): endereços IPv4 e IPv6 e intervalos de endereços em notação Classless Inter-Domain Routing (CIDR), como `192.0.2.10` ou `2001:db8::/32`. Um item fora desse formato faz a gravação falhar com `400` e o código `22005`.
+- _ASN_ (`asn`): Autonomous System Numbers (ASNs), escritos só com dígitos, como `64496`. Um item inválido faz a gravação falhar com `400` e o código `22011`.
+- _Countries_ (`countries`): códigos de país de duas letras maiúsculas do padrão ISO 3166-1 alpha-2, como `BR`. Um item inválido faz a gravação falhar com `400` e o código `22015`.
+
+O tipo também define quantos clientes um item cobre. Um item IP cobre um endereço ou um intervalo. Um item de país ou de ASN cobre todos os endereços desse país ou dessa rede, incluindo clientes legítimos. Uma lista estreita bloqueia menos clientes por engano e precisa de mais itens, e uma lista ampla é curta e bloqueia todos os que nomeia.
+
+A Azion resolve o país e o ASN de um endereço de cliente a partir de bancos de dados mantidos por fornecedores externos. Essa resolução pode ser imprecisa em algumas situações, e o controle de acesso por país ou ASN funciona em regime de melhor esforço.
+
+Uma Network List não decide nada sozinha: o operador e o comportamento da regra decidem o que uma correspondência faz. O critério _Network_ aceita dois operadores. `is_in_list`, com o rótulo _matches_ no Azion Console, é verdadeiro para um cliente da lista, e `is_not_in_list` é verdadeiro para um cliente fora dela. Com o comportamento _Deny (403 Forbidden)_, `is_in_list` torna a lista uma blocklist, e `is_not_in_list` transforma a mesma lista em uma allowlist.
+
+Este corpo cria uma regra de allowlist em um draft de Firewall, que nega todo cliente cujo endereço não está na Network List `74276`:
+
+```json
+{
+  "name": "allow-only-listed",
+  "criteria": [
+    [
+      {
+        "variable": "${network}",
+        "operator": "is_not_in_list",
+        "conditional": "if",
+        "argument": 74276
+      }
+    ]
+  ],
+  "behaviors": [
+    {
+      "type": "deny"
+    }
+  ]
+}
+```
+
+Com essa regra, um cliente fora da lista recebe `403`, e um cliente da lista segue para a próxima regra. Troque `74276` pelo ID da sua Network List.
+
+Uma regra de allowlist não admite uma requisição. Para um cliente da lista, o critério dela não corresponde, então a regra não aplica nada e a próxima regra é executada.
+
+O preço de filtrar pela origem é que o critério _Network_ lê o endereço do cliente e nada mais. Ele diz de onde uma requisição vem, nunca o que ela carrega. Uma regra que também precisa do caminho acrescenta um segundo critério ao mesmo bloco, como `${request_uri}`, ligado com `and`.
+
+Por exemplo, uma regra pode negar os clientes dos países de uma lista, exceto um cliente que alega ser o Googlebot. O bloco dela tem `${network}` `is_in_list` a lista e `${header_user_agent}` `does_not_match` `Googlebot`, ligados com `and`, e o comportamento dela é _Deny (403 Forbidden)_. O critério de header precisa do switch do [WAF](/pt-br/documentacao/plataforma/firewall/waf/v6/) ligado. Como um cliente escreve o próprio `User-Agent`, qualquer cliente pode alegar ser o Googlebot.
+
+---
+
+## Expiração e anotações
+
+Um item _IP/CIDR_ pode carregar duas anotações depois do endereço: uma data de expiração e um comentário. A data vem depois de `--LT`, como uma data ISO 8601 em UTC, e o comentário vem depois de `#`. O comentário é armazenado com o seu item, e Azion Console exige que ele fique por último na linha, depois de qualquer data. Por exemplo, `198.51.100.7 --LT2030-01-01T00:00:00Z #abuso no login` carrega uma data de expiração e uma nota sobre o motivo de o endereço estar na lista.
+
+A Azion verifica o formato e a data de expiração de cada item quando os itens são gravados. Os itens são gravados quando a lista é criada e quando `items` muda em um draft dela.
+
+As duas verificações diferem em alcance: um item fora do formato do seu tipo faz toda a gravação falhar com `400`, sem armazenar nada. Um item cuja data de expiração já passou é descartado, e a gravação armazena os outros itens. Uma gravação em que todos os itens já passaram da data de expiração falha com `400` e o código `22019`. Para os erros que uma gravação de itens retorna, consulte [Network Lists](/pt-br/documentacao/plataforma/firewall/network-shield/network-lists/v6/).
+
+---
+
+## Uma lista por trás de muitas regras
+
+Uma regra lê uma Network List pelo ID da lista, então uma lista pode sustentar regras em muitos Firewalls. Por exemplo, uma lista de endereços que abusaram de um formulário de login pode sustentar uma regra de negação em cada um dos seus Firewalls.
+
+O critério `${network}` leva só o ID da lista, nunca uma versão. A versão vem da [Release](/pt-br/documentacao/fundamentos/releases/): uma Release que leva uma versão de Firewall fixa uma versão de cada Network List que essa versão lê. Uma versão nova da lista, então, não exige mudança em nenhuma regra, e só chega ao tráfego por uma Release que a leve.
+
+As setas grossas levam uma versão da lista a caminho do tráfego, sem relação com uma requisição. Cada rótulo começa com o número do seu passo abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Draft["Network List: draft"]
+  Ready["Network List: versão pronta"]
+  FWA["Firewall A: versão pronta"]
+  FWB["Firewall B: versão pronta"]
+  RelA["Release A: nova"]
+  RelB["Release B: nova"]
+  DepA["Deployment A: Single"]
+  DepB["Deployment B: Latest"]
+  Draft ==>|"1. build"| Ready
+  Ready ==>|"2. fixada"| RelA
+  FWA ==>|"2. fixada"| RelA
+  RelA ==>|"2. ativação"| DepA
+  Ready ==>|"3. fixada"| RelB
+  FWB ==>|"3. mantida"| RelB
+  RelB ==>|"3. ativação"| DepB
+```
+
+1. Um build transforma o draft da Network List em uma versão pronta. As regras do Firewall A e do Firewall B continuam lendo a lista pelo ID dela, sem mudança.
+2. O [Deployment](/pt-br/documentacao/fundamentos/deployments/#politicas-de-deploy) A tem a política _Single_ (`single_version`). A Release Live dele, a que serve o tráfego desse Deployment, mantém a versão da lista que fixa. Uma Release nova fixa a versão do Firewall A ao lado da versão nova da lista e serve quando uma ativação a torna Live.
+3. O Deployment B tem a política _Latest_ (`latest`) e leva o Firewall B. Quando a versão nova da lista fica pronta, o Deployment cria e ativa uma Release com ela, que mantém a versão do Firewall B.
+
+Depois de uma ativação, a Release nova responde em cerca de um minuto, e algumas requisições ainda podem receber a Release anterior por alguns minutos. Para mais informações, consulte [Quando uma mudança chega ao tráfego](/pt-br/documentacao/plataforma/firewall/como-funciona/v6/#quando-uma-mudanca-chega-ao-trafego).
+
+O custo é uma Release nova por mudança na lista em cada Deployment com a política _Single_ cujo Firewall lê a lista. Até essa Release ficar Live, um endereço acrescentado a uma blocklist continua passando. Em troca, a Release Live fixa a versão exata da lista que o Firewall dela lê.
+
+Uma Network List que um Firewall usa não pode ser excluída, porque regras dependem dela: a API recusa com `400` e o código `22018`. Uma lista comporta até 20.000 itens, e todo limite de uma lista está em [Limites de Firewall](/pt-br/documentacao/plataforma/firewall/limites/v6/).
+
+---
+
+## Listas mantidas pela Azion
+
+A Azion mantém algumas Network Lists, como Azion IP Tor Exit Nodes, e publica as versões novas delas. Uma lista que a Azion mantém mostra `vendor: Azion`, e o `acquired_version` dela mostra a tag que a sua conta tem.
+
+Uma regra lê essa lista como qualquer outra, pelo ID dela na sua conta. A Release que leva a versão do Firewall fixa uma versão da lista como dependência. Para uma lista que a Azion mantém, essa Release pode indicar a tag `latest` no lugar de um ID de versão. A tag `latest` vai no `version_id` que a Release dá para a lista, enquanto a política _Latest_ (`latest`) é uma configuração do Deployment.
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Network Lists" href="/pt-br/documentacao/plataforma/firewall/network-shield/network-lists/v6/">Os tipos, os itens, as versões e os erros da Network List que o critério Network lê.</DocItem>
+  <DocItem title="Rules Engine para Firewall" href="/pt-br/documentacao/plataforma/firewall/rules-engine/v6/">Cada critério e operador que uma regra combina com uma lista, incluindo is_in_list e is_not_in_list.</DocItem>
+  <DocItem title="Gerencie versões de recursos" href="/pt-br/documentacao/fundamentos/gerenciar-versoes/">Como criar um draft de um recurso, mudá-lo e fazer o build dele, inclusive de uma Network List.</DocItem>
+  <DocItem title="Limites de Firewall" href="/pt-br/documentacao/plataforma/firewall/limites/v6/">Todo limite de uma Network List, incluindo os seus 20.000 itens.</DocItem>
+</ItemList>
+</FrameBox>

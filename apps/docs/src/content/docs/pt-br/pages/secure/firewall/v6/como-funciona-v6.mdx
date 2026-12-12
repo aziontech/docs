@@ -1,0 +1,255 @@
+---
+title: Como Firewall funciona
+description: >-
+  Acompanhe uma requisição por uma versão de Firewall, da Release que a coloca
+  no tráfego até a decisão, e veja onde WAF e Network Shield agem sobre ela.
+meta_tags: 'firewall, how it works, api v6, versions, release, dependencies, rules engine, criteria, behaviors, waf, network shield, network lists, functions'
+namespace: documentation_products_firewall_how_it_works_v6
+permalink: /documentacao/plataforma/firewall/como-funciona/v6/
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_firewall_how_it_works
+  v3: documentation_products_firewall_how_it_works
+---
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Uma requisição a um site ou a uma API pode ser barrada antes que a aplicação por trás dela a receba. Um ponto de controle na frente da aplicação lê o endereço de onde a requisição vem, o caminho que ela pede e os headers que ela envia. Quando a requisição atende a uma condição que você escreveu, ela recebe a ação associada a essa condição; caso contrário, segue até a aplicação sem alteração.
+
+Na Azion, esse ponto de controle é um Firewall. [Firewall](/pt-br/documentacao/plataforma/firewall/v6/) é um recurso da plataforma que inspeciona as requisições aos seus Workloads antes que a sua Application as receba, na infraestrutura distribuída da Azion. As condições e as ações são as regras de [Rules Engine para Firewall](/pt-br/documentacao/plataforma/firewall/rules-engine/v6/), e cada regra associa critérios a comportamentos. Um Firewall guarda essas regras em versões, e uma [Release](/pt-br/documentacao/fundamentos/releases/) coloca uma versão pronta dele no tráfego.
+
+Três recursos da plataforma aninhados ampliam o que uma regra pode decidir. Com [Web Application Firewall (WAF)](/pt-br/documentacao/plataforma/firewall/waf/v6/), uma regra aplica um rule set que pontua uma requisição contra padrões de ataque conhecidos. Com [Network Shield](/pt-br/documentacao/plataforma/firewall/network-shield/v6/), uma regra compara o endereço do cliente com uma lista. [Bot Manager](/pt-br/documentacao/plataforma/firewall/bot-manager/) avalia se o cliente por trás de uma requisição é um script ou uma pessoa.
+
+Esta página cobre os mecanismos, e não os campos: cada critério, operador e comportamento está em Rules Engine para Firewall, e cada limite está em [Limites de Firewall](/pt-br/documentacao/plataforma/firewall/limites/v6/). As seções cobrem o caminho que uma requisição percorre, as versões e as Releases, como as regras são executadas e o que o cliente recebe. Depois cobrem os switches em um Firewall, as Functions em um Firewall e a observabilidade, e WAF, Network Shield e Bot Manager fecham a página.
+
+---
+
+## O caminho que uma requisição percorre
+
+Um Firewall só inspeciona uma requisição pela Release que serve o Workload. O [binding](/pt-br/documentacao/fundamentos/modelo-de-deploy/#como-os-recursos-se-ligam) de um Workload para um Environment define um [Deployment](/pt-br/documentacao/fundamentos/deployments/). A Release Live desse Deployment, a Release que serve o tráfego dele, fixa uma versão pronta da Application e no máximo uma do Firewall. Um Firewall que nenhuma Release Live leva não inspeciona nenhuma requisição.
+
+Um Firewall não carrega domínio próprio. Uma mesma versão de Firewall pode estar nas Releases de vários Deployments, e os Workloads de cada um deles recebem então as mesmas regras.
+
+O diagrama acompanha uma requisição, do Workload que ela alcança até a resposta que ela recebe. As setas contínuas levam a requisição, e as setas pontilhadas levam a resposta. Cada rótulo começa com o número do seu passo abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Cliente"])
+  WL["Workload"]
+  FW["Firewall: versão fixada"]
+  Rule["Firewall: regra"]
+  App["Application: versão fixada"]
+  Client -->|"1. requisição"| WL
+  WL -->|"1. requisição"| FW
+  FW -->|"2. próxima regra"| Rule
+  Rule -->|"3. sem match, ou WAF deixa passar"| FW
+  Rule -.->|"4. resposta do Firewall"| Client
+  FW -->|"5. requisição"| App
+  App -.->|"6. resposta"| Client
+```
+
+1. Um cliente requisita um domínio de um Workload. A Release Live do Deployment que o serve define a versão do Firewall que recebe a requisição primeiro.
+2. O Firewall executa as regras dessa versão em ordem e, para cada regra, compara os critérios dela com a requisição.
+3. Uma regra cujos critérios não correspondem não aplica nada, e a próxima regra é executada. Uma regra cujos critérios correspondem aplica os comportamentos dela em ordem e, depois de um _Set WAF_ que não bloqueia a requisição, a próxima regra é executada.
+4. Um comportamento que para a requisição, como um deny, responde ao cliente, e nenhuma regra seguinte é executada para essa requisição.
+5. Uma requisição que nenhuma regra para chega à versão da Application que a mesma Release fixa.
+6. A Application processa a requisição, e a resposta dela chega ao cliente.
+
+A recusa acontece no Firewall, então a Application nunca recebe uma requisição que uma regra para. Por exemplo, uma regra que nega os endereços de uma Network List responde `403` a cada um deles, e nenhuma dessas requisições chega à Application.
+
+O custo é que a ordem decide. A primeira regra que para uma requisição resolve o caso, então a posição de uma regra importa tanto quanto o que ela diz.
+
+---
+
+## Versões e Releases
+
+Um Firewall guarda a configuração dele em [versões](/pt-br/documentacao/fundamentos/versoes/), e só uma versão pronta pode servir tráfego. Uma versão guarda o nome, os switches, o `debug`, as regras com a ordem delas e as Function Instances. Toda mudança cai em um draft, e um build transforma o draft em uma versão pronta, que recusa mudanças depois disso com `409` e o código `10105`.
+
+Uma versão nova começa como cópia de uma versão pronta: a indicada em `source_version`, ou a versão pronta mais nova quando o pedido não indica nenhuma. A cópia leva as regras na mesma ordem e as Function Instances com os argumentos delas, com IDs novos, e cada regra copiada executa a instância copiada. Uma regra só executa uma Function Instance da própria versão, e indicar a instância de outra versão falha com `400` e o código `25030`.
+
+Os caminhos sem versão, como `/workspace/firewalls/<firewall-id>/request_rules`, mudam a versão mais nova quando ela é um draft. Quando a versão mais nova está pronta, eles criam um draft a partir dela e mudam esse draft. A API v6 não tem caminho que copie um Firewall para outro: uma versão nova copia apenas uma versão do mesmo Firewall. Para saber como uma mudança cai em qualquer recurso, consulte [Mudanças em um recurso](/pt-br/documentacao/fundamentos/versoes/#mudancas-em-um-recurso).
+
+### O que uma Release leva de um Firewall
+
+Uma Release leva a versão do Firewall ao lado da versão da Application, e cada recurso que essa versão usa entra como uma [dependência](/pt-br/documentacao/fundamentos/modelo-de-deploy/#o-que-uma-release-leva). As dependências de uma versão de Firewall são o WAF de um comportamento _Set WAF_, a Network List de um critério _Network_ e a Function de uma Function Instance. Cada dependência tem versões próprias. Uma Release que deixa uma delas de fora ainda é criada, mas o build dela falha com `400` e o código `43010`, que nomeia os tipos que faltam.
+
+Lida com `dependencies=true`, uma versão de Firewall lista os WAFs, as Network Lists e as Functions que usa, cada um com as suas versões. A Release então indica uma versão de cada. Para uma Network List que a Azion mantém, como Azion IP Tor Exit Nodes, a Release pode indicar a tag `latest` no lugar de um ID de versão.
+
+As setas grossas levam uma configuração a caminho do tráfego, sem relação com uma requisição. Cada rótulo começa com o número do seu passo abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Draft["Firewall: draft"]
+  Ready["Firewall: versão pronta"]
+  WAF["WAF: versão pronta"]
+  NL["Network List: versão pronta"]
+  Rel["Release"]
+  Dep["Deployment"]
+  WL["Workload"]
+  Draft ==>|"1. build"| Ready
+  Ready ==>|"2. fixada"| Rel
+  WAF ==>|"3. dependência"| Rel
+  NL ==>|"3. dependência"| Rel
+  Rel ==>|"4. ativação"| Dep
+  Dep ==>|"5. Release Live"| WL
+```
+
+1. Um build transforma o draft do Firewall em uma versão pronta.
+2. Uma Release no Deployment fixa essa versão do Firewall ao lado da versão da Application.
+3. A Release também fixa uma versão de cada WAF e de cada Network List que a versão do Firewall usa, e de cada Function que as instâncias dela executam.
+4. Uma ativação torna essa Release a Release Live do Deployment.
+5. Cada Workload cujo binding define esse Deployment passa a executar a versão fixada do Firewall nas requisições dele.
+
+### Quando uma mudança chega ao tráfego
+
+Uma versão nova do Firewall ou de uma dependência só chega ao tráfego em uma Release nova, porque uma Release fixa cada versão. Em um Deployment com a política _Single_ (`single_version`), uma versão pronta de Network List que nenhuma Release Live leva não muda nenhuma resposta. A Release Live continua servindo a versão que fixa. Em um Deployment com a política _Latest_ (`latest`), o build de uma versão nova de WAF ou de Network List cria e ativa uma Release nova com ela.
+
+Por exemplo, acrescentar um endereço a uma blocklist exige uma versão nova da Network List, um build e uma Release que leve a versão nova. Até essa Release ficar Live, o endereço continua passando.
+
+Uma Release não chega a todos os data centers no mesmo instante. Depois de uma ativação, o Firewall da Release nova começa a responder em cerca de um minuto. Por alguns minutos depois disso, algumas requisições ainda podem receber a Release anterior. Confira uma mudança repetindo a requisição até as respostas concordarem, nunca por uma requisição só.
+
+O custo é um passo a mais em toda mudança: uma edição de regra não serve nada até um build e uma Release, mesmo para uma lista que muda com frequência. Em troca, a Release Live nomeia a versão exata do Firewall e de cada dependência, e uma Release anterior pode voltar a servir, como descreve [Rollback](/pt-br/documentacao/fundamentos/releases/#rollback).
+
+---
+
+## Como as regras são executadas
+
+Uma regra associa critérios, as condições que uma requisição precisa atender, a comportamentos, as ações tomadas quando ela as atende. Os critérios ficam em blocos: dentro de um bloco, o primeiro critério abre com `if`, e cada um dos seguintes se liga a ele com `and` ou `or`. Quando os critérios correspondem, a regra aplica os comportamentos dela em ordem; quando não correspondem, a regra não aplica nada. Para cada critério, operador e comportamento, consulte [Rules Engine para Firewall](/pt-br/documentacao/plataforma/firewall/rules-engine/v6/).
+
+### Ordem das regras
+
+Uma versão de Firewall executa as regras pelo `order` delas, que começa em `0` e segue a ordem em que as regras foram criadas. Um pedido `PUT …/versions/<version-id>/request_rules/order` com os IDs de todas as regras dessa versão define uma ordem nova, e a ordem pertence a essa versão.
+
+A ordem das regras também define a ordem em que WAF, Network Shield e Functions agem sobre uma requisição, porque cada um deles age apenas por meio de uma regra. Network Shield age pelo critério _Network_, WAF por _Set WAF_ e Functions por _Run Function_.
+
+### Comportamentos que encerram a lista
+
+_Deny (403 Forbidden)_ e _Drop (Close Without Response)_ são finais: um comportamento colocado depois de qualquer um dos dois na mesma regra falha com `400` e o código `25010`. Uma regra que executa uma Function Instance e depois nega a requisição é válida. Uma regra aceita _Set WAF_ apenas uma vez, e um segundo falha com `25011`.
+
+### Rate limits
+
+_Set Rate Limit_ conta as requisições por segundo ou por minuto, como define o `type` dele. Ele as conta por endereço IP do cliente (`client_ip`) ou somando todos os clientes (`global`), como define o `limit_by`.
+
+Uma requisição acima da taxa nem sempre é recusada na hora, porque a taxa vem com um burst, `maximum_burst_size`. Por exemplo, com uma taxa de uma requisição por segundo e um burst de um, requisições enviadas uma depois da outra são atendidas. Só as requisições que chegam ao mesmo tempo, além do burst, recebem `429`.
+
+Uma requisição recusada traz `retry-after: 1` com uma taxa por segundo, e nenhuma resposta traz um header `x-ratelimit-`. Para os campos e as faixas deles, consulte [Rules Engine para Firewall](/pt-br/documentacao/plataforma/firewall/rules-engine/v6/).
+
+---
+
+## O que o cliente recebe
+
+O comportamento que para uma requisição decide o que o cliente recebe, e uma requisição que nenhuma regra para recebe a resposta da Application:
+
+| Resultado | Valor na API | O que o cliente recebe |
+| --- | --- | --- |
+| _Deny (403 Forbidden)_ | `deny` | `403` e a página de erro padrão da Azion |
+| _Drop (Close Without Response)_ | `drop` | Nenhuma resposta HTTP: sem linha de status, sem headers e sem corpo |
+| _Set Rate Limit_, além do burst | `set_rate_limit` | `429`, com `retry-after: 1` em uma taxa por segundo |
+| _Set Custom Response_ | `set_custom_response` | O código de status, o content type e o corpo que o comportamento define, com um status de 200 a 499 |
+| _Set WAF_ em _Blocking_, para uma requisição que o WAF bloqueia | `set_waf` | `403` e a página de erro padrão, com o título **Forbidden** |
+| _Run Function_ | `run_function` | O que a Function fizer, como um header que ela acrescenta à resposta |
+| Nenhuma regra para a requisição | — | A resposta da Application |
+
+Uma requisição descartada chega ao `curl` como um erro, e não como um status, com o código de saída `92` em HTTP/2 e `52` em HTTP/1.1. Um script que lê o código de status recebe `000`, e um navegador mostra um erro de conexão, e não uma página da Azion.
+
+Deny e drop diferem no que o cliente fica sabendo. Um deny avisa o cliente de que ele foi recusado, e a página de erro mostra um ID de requisição que uma pessoa bloqueada por engano pode informar. Um drop não diz nada ao cliente, então um cliente automatizado não tem status ao qual reagir, e uma pessoa bloqueada por engano não tem nada a informar.
+
+---
+
+## Switches em um Firewall
+
+Uma versão de Firewall decide com os critérios e os comportamentos que os switches dela disponibilizam. Os switches são o objeto `modules` da versão, e um Firewall criado apenas com um nome começa com estes valores:
+
+| Switch | Campo na API | Em um Firewall novo |
+| --- | --- | --- |
+| DDoS Protection | `modules.ddos_protection.enabled` | Ativado, e somente leitura |
+| Functions | `modules.functions.enabled` | Ativado |
+| Network Shield | `modules.network_protection.enabled` | Ativado |
+| WAF | `modules.waf.enabled` | Desativado |
+
+DDoS Protection não pode ser desativado, e Azion Console marca o switch dele com a tag **Automatically enabled in all accounts**. Cada um dos outros três controla o que uma regra pode usar:
+
+| Switch | O que só ele acrescenta a uma regra |
+| --- | --- |
+| WAF | Os critérios sobre headers da requisição, `${request_args}` e `${request_method}` |
+| Network Shield | O critério _Network_, `${network}` na API |
+| Functions | O comportamento _Run Function_ |
+
+Os critérios `${host}`, `${request_uri}` e `${scheme}`, e todo comportamento que não seja _Run Function_, precisam de qualquer um dos três switches. Isso inclui _Set WAF_, que a API aceita em uma versão com WAF desativado e outro switch ativado. Com WAF, Network Shield e Functions desativados, a API recusa toda regra com `400` e o código `25047`, mesmo uma regra _Deny (403 Forbidden)_ sobre `${request_uri}`.
+
+O controle por switch impede que uma regra dependa de um recurso da plataforma aninhado que o Firewall não executa. O custo é que regras e switches passam a depender uns dos outros nas duas direções. Uma regra que usa uma opção cujo switch está desativado falha com `25047`. Desativar o Network Shield enquanto uma regra da versão usa o critério _Network_ falha com `400` e o código `24005`, que nomeia essas regras.
+
+---
+
+## Functions em um Firewall
+
+Uma Function em um Firewall é executada na fase de requisição, a única fase que um Firewall tem: todas as regras dele são regras de requisição. Três entidades ficam entre uma Function e uma requisição:
+
+- A Function, que declara o ambiente de execução `firewall`.
+- Uma Function Instance na versão do Firewall, que leva os argumentos.
+- Uma regra da mesma versão, cujo comportamento _Run Function_ executa essa instância.
+
+Quando os critérios da regra correspondem, Azion Runtime executa a Function sobre a requisição. Por exemplo, uma Function que chama `addResponseHeader` acrescenta esse header à resposta de toda requisição que a regra atende, com um valor tirado dos argumentos da instância. Para os métodos que uma Function de Firewall chama sobre a requisição, consulte [Functions no Firewall](/pt-br/documentacao/plataforma/firewall/functions/v6/).
+
+Uma instância criada sem argumentos copia os argumentos padrão da Function, e uma instância que define argumentos fica só com o que define. Uma Function criada para o ambiente de execução `application` não pode ser instanciada em um Firewall: a API a recusa com `29001`. Para os campos de uma instância e os limites dos argumentos dela, consulte [Function Instances no Firewall](/pt-br/documentacao/plataforma/firewall/functions-instances/v6/).
+
+A instância vive na versão do Firewall, e a Function é uma dependência dessa versão. Uma Release que leva a versão do Firewall, então, fixa também uma versão da Function. O build de uma versão nova da Function só chega ao tráfego em uma Release nova.
+
+---
+
+## Observabilidade
+
+Uma decisão do Firewall deixa pouco na resposta. Toda resposta que o Firewall dá ou deixa passar traz um header `x-azion-request-id`. A página de erro padrão da Azion repete esse ID na linha Request ID, ao lado de uma linha Your IP com o endereço do cliente. Nenhum header nomeia o Firewall, a regra ou a lista que decidiu, e uma requisição descartada não traz header nenhum.
+
+Manter a regra fora da resposta significa que um cliente não consegue saber qual regra o barrou. Uma pessoa bloqueada por engano ainda pode informar o que a resposta traz: o status e o ID da requisição.
+
+---
+
+## WAF
+
+Uma requisição pode carregar um ataque na query string, em um header ou no corpo que ela envia. Um Web Application Firewall lê essas partes antes da aplicação e compara o que encontra com padrões de ataque conhecidos. Quando as evidências se somam, ele recusa a requisição; caso contrário, a requisição chega à aplicação sem alteração.
+
+Em um Firewall, o WAF age por meio de uma regra: um comportamento _Set WAF_ aplica um WAF em um modo, e os critérios da regra decidem quais requisições esse WAF pontua. Um WAF guarda o rule set e as exceções dele em versões próprias, e uma Release fixa a versão do WAF como dependência da versão do Firewall. Uma versão nova do WAF, como uma com uma exceção nova, só chega ao tráfego em uma Release nova.
+
+Para saber onde o WAF age sobre uma requisição, consulte a [visão geral do WAF](/pt-br/documentacao/plataforma/firewall/waf/v6/#caminho-da-requisicao), e, para saber como ele pontua uma requisição, [Score e modos](/pt-br/documentacao/plataforma/firewall/waf/score-e-modos/v6/).
+
+---
+
+## Network Shield
+
+Parte do tráfego é indesejada por causa de onde vem, e não do que pede. A origem pode ser um endereço que abusou de um formulário de login, uma rede inteira ou um país em que o seu serviço não opera. Bloquear pela origem compara o endereço do cliente de cada requisição com uma lista e recusa uma correspondência antes que a aplicação a receba. A lista pode mudar tão rápido quanto as ameaças, enquanto a regra que a lê continua a mesma.
+
+Em um Firewall, o Network Shield age por meio de um critério de uma regra: o critério _Network_, `${network}` na API, compara o endereço do cliente com uma [Network List](/pt-br/documentacao/plataforma/firewall/network-shield/network-lists/v6/). O comportamento da regra decide o que acontece com uma requisição que corresponde, e uma Network List não decide nada sozinha. Uma Network List guarda os itens dela em versões, e uma Release fixa a versão da lista como dependência da versão do Firewall que a usa.
+
+Para saber onde o Network Shield age sobre uma requisição, consulte a [visão geral do Network Shield](/pt-br/documentacao/plataforma/firewall/network-shield/v6/#caminho-da-requisicao), e, para saber como uma lista corresponde a um endereço de cliente, [Correspondência de listas](/pt-br/documentacao/plataforma/firewall/network-shield/correspondencia-de-listas/v6/).
+
+---
+
+## Bot Manager
+
+Um script e uma pessoa chegam a uma aplicação do mesmo jeito, por HTTP, e a requisição é tudo o que há para diferenciá-los. Bot management pondera as evidências que uma requisição carrega: os headers que ela envia, o endereço de onde vem e a sessão que apresenta. Quando as evidências alcançam um score que você define, a requisição sofre uma ação; abaixo desse score, a aplicação recebe a requisição sem alteração.
+
+Em um Firewall, Bot Manager age como uma Function Instance que o comportamento _Run Function_ de uma regra executa. Os critérios da regra decidem quais requisições são pontuadas. [Bot Manager Lite](/pt-br/documentacao/plataforma/firewall/bot-manager/bot-manager-lite/) é a edição self-service dele, instalada pelo Azion Marketplace.
+
+:::note[nota]
+Instalar Bot Manager Lite pelo Azion Marketplace não está disponível na API v6. Está disponível na API v4.
+:::
+
+Para saber como Bot Manager monta um score e age sobre ele, consulte [Score de bots](/pt-br/documentacao/plataforma/firewall/bot-manager/score-de-bots/).
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Rules Engine para Firewall" href="/pt-br/documentacao/plataforma/firewall/rules-engine/v6/">Cada critério, operador e comportamento que uma regra combina, e os campos por trás da ordem das regras nesta página.</DocItem>
+  <DocItem title="Function Instances no Firewall" href="/pt-br/documentacao/plataforma/firewall/functions-instances/v6/">Os campos e os argumentos de uma instância em uma versão de Firewall, e o comportamento Run Function que a executa.</DocItem>
+  <DocItem title="Limites de Firewall" href="/pt-br/documentacao/plataforma/firewall/limites/v6/">Os limites em que esses mecanismos operam, para o Firewall e para WAF e Network Shield.</DocItem>
+  <DocItem title="Releases" href="/pt-br/documentacao/fundamentos/releases/">Como uma Release fixa a versão do Firewall e as dependências dela, e como chega ao tráfego.</DocItem>
+</ItemList>
+</FrameBox>
