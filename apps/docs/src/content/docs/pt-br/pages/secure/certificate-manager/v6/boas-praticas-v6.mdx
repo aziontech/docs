@@ -1,0 +1,168 @@
+---
+title: Boas práticas do Certificate Manager
+description: >-
+  Substitua certificados de servidor antes que expirem, envie os bindings
+  inteiros e limite o alcance de uma chave privada.
+meta_tags: 'certificate manager, best practices, api v6, certificate replacement, version history, revert, private key, bindings, validation levels, wildcard certificate'
+namespace: documentation_products_certificate_manager_best_practices_v6
+permalink: /documentacao/plataforma/certificate-manager/boas-praticas/v6/
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_certificate_manager_best_practices
+  v3: documentation_products_certificate_manager_best_practices
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Depois da data de expiração, um certificado falha no handshake de todo cliente que o verifica. Um certificado cujos nomes deixam um hostname de fora falha no handshake desse hostname. Uma chave privada com alcance demais transforma um único vazamento na exposição de todos os nomes que ela cobre.
+
+Estas práticas se aplicam aos certificados que [Certificate Manager](/pt-br/documentacao/plataforma/certificate-manager/v6/), um recurso da plataforma, armazena para um [Workload](/pt-br/documentacao/fundamentos/deployments/#workloads-e-environments). As cinco primeiras mantêm uma substituição segura, e as duas últimas tratam de quais certificados manter. Em ordem, elas são:
+
+- Substituir um certificado de servidor antes que ele expire.
+- Enviar uma nova chave privada com o certificado dela.
+- Manter o certificado anterior válido por cerca de 3 minutos depois de uma mudança.
+- Conferir se os nomes de um certificado cobrem cada domínio que o usa.
+- Enviar todos os bindings ao mudar o certificado de um domínio.
+- Escolher um certificado validado por domínio, a menos que precise de mais.
+- Manter certificados wildcard fora de sistemas críticos de produção.
+
+---
+
+## Substitua um certificado de servidor antes que ele expire
+
+Um certificado de servidor que você envia, com `managed` definido como `false`, nunca se renova sozinho. Depois que a data de expiração dele passa, os clientes que o verificam recusam o handshake. Uma substituição feita enquanto ele ainda é válido deixa tempo para confirmar o novo certificado e para voltar atrás.
+
+O caminho direto grava o novo certificado no certificado que os seus domínios já usam. Certificate Manager salva a escrita como uma nova versão, que passa a ser a atual em cerca de 2 segundos. Cada domínio que define esse certificado passa então a servi-lo, sem mudança no Workload.
+
+A versão substituída fica no histórico como `archived`, então um revert para ela é o caminho de volta. O custo é que todos os domínios que usam o certificado mudam ao mesmo tempo.
+
+Para gravar um novo certificado e a chave dele no certificado `183601`, envie este corpo com `PATCH https://api.azion.com/v6/workspace/tls/certificates/183601`:
+
+```json
+{
+  "certificate": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
+  "private_key": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
+}
+```
+
+Substitua `183601` pelo ID do seu certificado de servidor. Substitua cada valor pelo seu próprio PEM, como uma única string JSON com cada quebra de linha escrita como `\n`.
+
+Para verificar, liste as versões com `GET https://api.azion.com/v6/workspace/tls/certificates/183601/versions`: a versão mais nova aparece como `ready`, e a versão que ela substituiu aparece como `archived`. Para mudar um domínio de cada vez, consulte [Envie todos os bindings ao mudar o certificado de um domínio](/pt-br/documentacao/plataforma/certificate-manager/boas-praticas/v6/#envie-todos-os-bindings-ao-mudar-o-certificado-de-um-dominio). Para os passos do revert, consulte [Reverta para uma versão anterior](/pt-br/documentacao/plataforma/certificate-manager/primeiros-passos/v6/#opcional-reverta-para-uma-versao-anterior).
+
+---
+
+## Envie uma nova chave privada com o certificado dela
+
+Certificate Manager confere um `certificate` enviado sozinho contra a chave privada que já armazena. Um certificado emitido para uma chave nova falha nessa verificação, e a API o recusa com `400` `16014` (Certificate And Private Key Pair Mismatch.).
+
+Quando a chave muda, envie `certificate` e `private_key` na mesma requisição, como faz o corpo de [Substitua um certificado de servidor antes que ele expire](/pt-br/documentacao/plataforma/certificate-manager/boas-praticas/v6/#substitua-um-certificado-de-servidor-antes-que-ele-expire). O custo é que você guarda a nova chave até a requisição dar certo, porque a API nunca retorna `private_key`.
+
+Para verificar, confirme que a API responde `200` com um novo `version_id` e `version_state` definido como `queued`.
+
+---
+
+## Mantenha o certificado anterior válido por cerca de 3 minutos depois de uma mudança
+
+Uma nova versão atual chega ao tráfego em até 20 segundos, mas não chega a todas as requisições de uma vez. Por até cerca de 3 minutos depois de uma escrita ou de um revert, algumas requisições ainda podem receber o certificado anterior. Um certificado anterior que expirou nessa janela faz essas requisições falharem no handshake.
+
+Faça a mudança pelo menos esse tempo antes que o certificado anterior expire. O custo é uma substituição agendada antes da data de expiração, nunca nela. Para saber como uma nova versão chega ao tráfego, consulte [Como Certificate Manager funciona](/pt-br/documentacao/plataforma/certificate-manager/como-funciona/v6/).
+
+Para verificar, repita requisições a um domínio que usa o certificado por cerca de 3 minutos, até que todo handshake apresente o novo certificado.
+
+---
+
+## Confira se os nomes de um certificado cobrem cada domínio que o usa
+
+A API aceita e serve em um domínio um certificado cujos nomes não o cobrem, porque não compara os dois. A diferença só aparece quando um cliente verifica os nomes e o handshake falha.
+
+Um domínio seu no certificado SAN da Azion, o certificado da própria Azion, falha da mesma forma. Com `certificate` definido como `null`, o domínio recebe o certificado da Azion. Ele cobre os domínios que a Azion gera: os de `azion.run` e o domínio do Workload em `zone.azionedge.net`.
+
+Antes de definir um certificado em um domínio, confirme que os nomes dele incluem esse domínio. Antes de gravar um novo conteúdo em um certificado em uso, confirme o mesmo para cada domínio que o define. O custo é uma comparação por domínio a cada mudança no certificado.
+
+Para verificar, liste os Workloads cujos domínios definem um certificado com `GET https://api.azion.com/v6/workspace/workloads?digital_certificate_id=<certificate-id>` e compare cada domínio deles com os nomes do certificado.
+
+---
+
+## Envie todos os bindings ao mudar o certificado de um domínio
+
+Um Workload define um certificado de servidor por domínio, no `certificate` de cada domínio dos seus bindings. Um `PATCH` que envia `bindings` substitui os bindings do Workload e os domínios deles pelos que envia. Um domínio que fica fora da requisição é removido. Leia os bindings primeiro e envie-os de volta inteiros, com o novo `certificate` no domínio que muda.
+
+Esse também é o caminho para substituir um certificado um domínio de cada vez. Envie o novo certificado como um certificado separado e depois defina-o em cada domínio, um por vez. Cada mudança salva uma nova versão do Workload, que chega aos data centers em segundos. Definir de novo o certificado anterior é o caminho de volta.
+
+O custo é o certificado anterior, que fica em Certificate Manager até você excluí-lo. A API recusa essa exclusão com `400` `16000` enquanto um domínio ou uma configuração de TLS mútuo (mTLS) ainda o usa.
+
+Este corpo para `PATCH https://api.azion.com/v6/workspace/workloads/1797042279` define o certificado `183601` em um domínio e devolve o outro domínio do binding sem mudança:
+
+```json
+{
+  "bindings": [
+    {
+      "environment_id": 20,
+      "deployment_id": 820,
+      "domains": [
+        {
+          "domain": "www.<seu-dominio>",
+          "certificate": 183601
+        },
+        {
+          "domain": "<seu-nome>.azion.run",
+          "certificate": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+Substitua `1797042279` pelo ID do seu Workload e `183601` pelo ID do seu certificado de servidor. Substitua `20` e `820` pelos IDs do Environment e do Deployment que o binding já tem. Substitua `<seu-dominio>` pelo seu domínio e `<seu-nome>` pelo nome que o binding usa em `azion.run`. Esse domínio mantém `null`, porque o certificado SAN da Azion o cobre.
+
+Para verificar, leia o Workload com `GET https://api.azion.com/v6/workspace/workloads/1797042279`: cada domínio que você enviou aparece com o seu `certificate`. Para cada campo de um binding, consulte [Domínios](/pt-br/documentacao/fundamentos/environments/#dominios).
+
+---
+
+## Escolha um certificado validado por domínio, a menos que precise de mais
+
+Uma autoridade certificadora (CA) valida cada solicitação de um certificado que você envia em um de três níveis:
+
+- Domain Validation (DV) verifica que você controla o domínio.
+- Organization Validation (OV) também verifica a organização que solicita o certificado.
+- Extended Validation (EV) também exige documentos que provem que a organização existe física, jurídica e operacionalmente.
+
+A maioria dos certificados precisa só de DV. OV e EV dão mais trabalho para obter, e as verificações extras atestam a sua organização, não o domínio que o handshake prova. Peça OV ou EV somente quando um requisito que você consiga nomear exigir essas verificações.
+
+Para verificar, nomeie o requisito por trás de cada certificado OV ou EV que você tem.
+
+---
+
+## Mantenha certificados wildcard fora de sistemas críticos de produção
+
+Um certificado wildcard, como um para `*.example.com`, cobre subdomínios como `blog.example.com` com uma única chave privada. Quando essa chave vaza, ou o certificado é revogado, todos os subdomínios que ele cobre são afetados ao mesmo tempo. Um certificado wildcard é adequado quando:
+
+- Gerenciar os certificados de muitos subdomínios em um só lugar é uma prioridade.
+- Uma única equipe gerencia todos os subdomínios.
+- Uma arquitetura de proxy reverso bem definida os atende.
+- As suas políticas de segurança permitem compartilhar uma chave de forma controlada.
+
+Sob requisitos mais rígidos, dê a cada sistema crítico de produção um certificado próprio. Mantenha certificados separados para desenvolvimento e deixe o wildcard para serviços de menor criticidade. O custo é uma substituição por certificado em vez de uma substituição para todos.
+
+Em um Workload, cada domínio crítico então define o próprio certificado em `certificate`. Para o corpo que o define, consulte [Envie todos os bindings ao mudar o certificado de um domínio](/pt-br/documentacao/plataforma/certificate-manager/boas-praticas/v6/#envie-todos-os-bindings-ao-mudar-o-certificado-de-um-dominio).
+
+Mantenha a chave privada do wildcard em Certificate Manager, definida nos domínios que precisam dela, em vez de copiá-la para vários servidores. A API nunca retorna `private_key`, e Azion Console oculta a chave atual.
+
+Para verificar, liste os Workloads que definem cada certificado wildcard, como mostra [Confira se os nomes de um certificado cobrem cada domínio que o usa](/pt-br/documentacao/plataforma/certificate-manager/boas-praticas/v6/#confira-se-os-nomes-de-um-certificado-cobrem-cada-dominio-que-o-usa). Mova cada domínio crítico de produção que encontrar para um certificado próprio. Para o rótulo `*.` que uma solicitação Let's Encrypt aceita, consulte [Campos da solicitação](/pt-br/documentacao/plataforma/certificate-manager/emissao-e-renovacao/v6/#campos-da-solicitacao).
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Como Certificate Manager funciona" href="/pt-br/documentacao/plataforma/certificate-manager/como-funciona/v6/">Como cada escrita vira uma versão que você pode reverter e como uma nova versão chega ao tráfego.</DocItem>
+  <DocItem title="Certificados" href="/pt-br/documentacao/plataforma/certificate-manager/certificados/v6/">Cada campo de um certificado e de um domínio de binding, com os erros que estas práticas evitam.</DocItem>
+  <DocItem title="Primeiros passos com Certificate Manager" href="/pt-br/documentacao/plataforma/certificate-manager/primeiros-passos/v6/">Os passos para enviar um certificado, defini-lo em um domínio e revertê-lo, pelo Azion Console ou pela API.</DocItem>
+  <DocItem title="Solucione problemas do Certificate Manager" href="/pt-br/documentacao/plataforma/certificate-manager/solucao-de-problemas/v6/">Sintomas de um certificado recusado, servido para um domínio que ele não cobre ou lento para chegar a todas as requisições.</DocItem>
+</ItemList>
+</FrameBox>

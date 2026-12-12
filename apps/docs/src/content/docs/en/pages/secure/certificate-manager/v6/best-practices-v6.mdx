@@ -1,0 +1,168 @@
+---
+title: Certificate Manager best practices
+description: >-
+  Replace server certificates before they expire, send whole bindings, and limit
+  how far a private key reaches.
+meta_tags: 'certificate manager, best practices, api v6, certificate replacement, version history, revert, private key, bindings, validation levels, wildcard certificate'
+namespace: documentation_products_certificate_manager_best_practices_v6
+permalink: /documentation/platform/certificate-manager/best-practices/v6/
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_certificate_manager_best_practices
+  v3: documentation_products_certificate_manager_best_practices
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+After its expiration date, a certificate fails the handshake of every client that checks it. A certificate whose names leave out a hostname fails the handshake for that hostname. A private key that reaches too far turns one leak into the exposure of every name it covers.
+
+These practices apply to the certificates that [Certificate Manager](/en/documentation/platform/certificate-manager/v6/), a Platform Resource, stores for a [Workload](/en/documentation/fundamentals/deployments/#workloads-and-environments). The first five keep a replacement safe, and the last two decide which certificates you hold. In order, they are:
+
+- Replace a server certificate before it expires.
+- Send a new private key with its certificate.
+- Keep the previous certificate valid for about 3 minutes after a change.
+- Check that a certificate's names cover every domain that uses it.
+- Send every binding when you change one domain's certificate.
+- Choose a domain-validated certificate unless you need more.
+- Keep wildcard certificates off critical production systems.
+
+---
+
+## Replace a server certificate before it expires
+
+A server certificate you upload, with `managed` set to `false`, never renews itself. Once its expiration date passes, clients that check it refuse the handshake. A replacement made while it is still valid leaves time to confirm the new certificate and to switch back.
+
+The direct route writes the new certificate to the certificate your domains already use. Certificate Manager saves the write as a new version, which becomes current in about 2 seconds. Every domain that sets that certificate then serves it, with no Workload change.
+
+The version it replaces stays in the history as `archived`, so a revert to it is the way back. The cost is that every domain using the certificate switches at the same time.
+
+To write a new certificate and its key to the certificate `183601`, send this body with `PATCH https://api.azion.com/v6/workspace/tls/certificates/183601`:
+
+```json
+{
+  "certificate": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
+  "private_key": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
+}
+```
+
+Replace `183601` with the ID of your server certificate. Replace each value with your own PEM, as one JSON string with each line break written as `\n`.
+
+To check, list the versions with `GET https://api.azion.com/v6/workspace/tls/certificates/183601/versions`: the newest version reads `ready`, and the version it replaced reads `archived`. To switch one domain at a time instead, refer to [Send every binding when you change one domain's certificate](/en/documentation/platform/certificate-manager/best-practices/v6/#send-every-binding-when-you-change-one-domains-certificate). For the revert steps, refer to [Revert to an earlier version](/en/documentation/platform/certificate-manager/quickstart/v6/#optional-revert-to-an-earlier-version).
+
+---
+
+## Send a new private key with its certificate
+
+Certificate Manager checks a `certificate` sent alone against the private key it already stores. A certificate issued for a new key fails that check, and the API refuses it with `400` `16014` (Certificate And Private Key Pair Mismatch.).
+
+When the key changes, send `certificate` and `private_key` in the same request, as the body in [Replace a server certificate before it expires](/en/documentation/platform/certificate-manager/best-practices/v6/#replace-a-server-certificate-before-it-expires) does. The cost is that you keep the new key yourself until the request succeeds, because the API never returns `private_key`.
+
+To check, confirm that the API answers `200` with a new `version_id` and `version_state` set to `queued`.
+
+---
+
+## Keep the previous certificate valid for about 3 minutes after a change
+
+A new current version reaches traffic within 20 seconds, but not every request at once. For up to about 3 minutes after a write or a revert, some requests can still receive the previous certificate. A previous certificate that expired in that window fails the handshake of those requests.
+
+Make the change at least that long before the previous certificate expires. The cost is a replacement scheduled ahead of the expiration date, never on it. For how a new version reaches traffic, refer to [How Certificate Manager works](/en/documentation/platform/certificate-manager/how-it-works/v6/).
+
+To check, repeat requests to a domain that uses the certificate for about 3 minutes, until every handshake presents the new certificate.
+
+---
+
+## Check that a certificate's names cover every domain that uses it
+
+The API accepts and serves a certificate on a domain that its names do not cover, because it does not compare the two. The mismatch surfaces only when a client checks the names and the handshake fails.
+
+A domain of your own on the Azion SAN certificate, Azion's own certificate, fails the same way. With `certificate` set to `null`, the domain receives Azion's certificate, which covers the domains Azion generates: those under `azion.run` and the Workload domain under `zone.azionedge.net`.
+
+Before you set a certificate on a domain, confirm that its names include that domain. Before you write new content to a certificate in use, confirm the same for every domain that sets it. The cost is one comparison per domain each time the certificate changes.
+
+To check, list the Workloads whose domains set a certificate with `GET https://api.azion.com/v6/workspace/workloads?digital_certificate_id=<certificate-id>`, and compare each of their domains with the names in the certificate.
+
+---
+
+## Send every binding when you change one domain's certificate
+
+A Workload sets one server certificate per domain, in the `certificate` of each domain in its bindings. A `PATCH` that sends `bindings` replaces the Workload's bindings and their domains with the ones it sends. A domain left out of the request is removed. Read the bindings first, then send them back whole, with the new `certificate` on the domain that changes.
+
+This is also the route for replacing a certificate one domain at a time. Upload the new certificate as a separate certificate, then set it on each domain in turn. Each change saves a new Workload version, which reaches the data centers within seconds, and setting the previous certificate again is the way back.
+
+The cost is the previous certificate, which stays in Certificate Manager until you delete it. The API refuses that delete with `400` `16000` while a domain or a mutual TLS (mTLS) setting still uses it.
+
+This body for `PATCH https://api.azion.com/v6/workspace/workloads/1797042279` sets the certificate `183601` on one domain and sends the other domain of the binding back unchanged:
+
+```json
+{
+  "bindings": [
+    {
+      "environment_id": 20,
+      "deployment_id": 820,
+      "domains": [
+        {
+          "domain": "www.<your-domain>",
+          "certificate": 183601
+        },
+        {
+          "domain": "<your-name>.azion.run",
+          "certificate": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+Replace `1797042279` with the ID of your Workload, and `183601` with the ID of your server certificate. Replace `20` and `820` with the IDs of the Environment and the Deployment that the binding already holds. Replace `<your-domain>` with your domain, and `<your-name>` with the name the binding uses under `azion.run`. That domain keeps `null`, because the Azion SAN certificate covers it.
+
+To check, read the Workload with `GET https://api.azion.com/v6/workspace/workloads/1797042279`: every domain you sent is listed with its `certificate`. For each field of a binding, refer to [Domains](/en/documentation/fundamentals/environments/#domains).
+
+---
+
+## Choose a domain-validated certificate unless you need more
+
+A certificate authority (CA) validates each request for a certificate you upload at one of three levels:
+
+- Domain Validation (DV) checks that you control the domain.
+- Organization Validation (OV) also checks the organization that requests the certificate.
+- Extended Validation (EV) also requires documents that prove the organization exists physically, legally, and operationally.
+
+Most certificates need only DV. OV and EV take more work to obtain, and their added checks vouch for your organization, not for the domain that the handshake proves. Order OV or EV only when a requirement you can name asks for those checks.
+
+To check, name the requirement behind each OV or EV certificate you hold.
+
+---
+
+## Keep wildcard certificates off critical production systems
+
+A wildcard certificate, such as one for `*.example.com`, covers subdomains such as `blog.example.com` with a single private key. When that key leaks, or the certificate is revoked, every subdomain it covers is affected at the same time. A wildcard certificate fits when:
+
+- Managing the certificates of many subdomains in one place is a priority.
+- One team manages all the subdomains.
+- A well-defined reverse proxy architecture serves them.
+- Your security policies allow a key to be shared under control.
+
+Under stricter requirements, give each critical production system a certificate of its own. Keep separate certificates for development, and leave the wildcard to services of lower criticality. The cost is one replacement per certificate instead of one replacement for all.
+
+On a Workload, each critical domain then sets its own certificate in `certificate`. For the body that sets it, refer to [Send every binding when you change one domain's certificate](/en/documentation/platform/certificate-manager/best-practices/v6/#send-every-binding-when-you-change-one-domains-certificate).
+
+Keep the wildcard's private key in Certificate Manager, set on the domains that need it, instead of copying it to several servers. The API never returns `private_key`, and Azion Console hides the current key.
+
+To check, list the Workloads that set each wildcard certificate, as [Check that a certificate's names cover every domain that uses it](/en/documentation/platform/certificate-manager/best-practices/v6/#check-that-a-certificates-names-cover-every-domain-that-uses-it) shows. Move each critical production domain you find to a certificate of its own. For the `*.` label that a Let's Encrypt request accepts, refer to [Request fields](/en/documentation/platform/certificate-manager/issuance-and-renewal/v6/#request-fields).
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="How Certificate Manager works" href="/en/documentation/platform/certificate-manager/how-it-works/v6/">How every write becomes a version you can revert, and how a new version reaches traffic.</DocItem>
+  <DocItem title="Certificates" href="/en/documentation/platform/certificate-manager/certificates/v6/">Every field of a certificate and of a binding domain, with the errors these practices avoid.</DocItem>
+  <DocItem title="Certificate Manager quickstart" href="/en/documentation/platform/certificate-manager/quickstart/v6/">The steps to upload a certificate, set it on a domain, and revert it, from Azion Console or the API.</DocItem>
+  <DocItem title="Troubleshoot Certificate Manager" href="/en/documentation/platform/certificate-manager/troubleshooting/v6/">Symptoms of a certificate that is refused, served for a domain it does not cover, or slow to reach every request.</DocItem>
+</ItemList>
+</FrameBox>
