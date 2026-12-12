@@ -1,0 +1,125 @@
+---
+title: How Certificate Manager works
+description: >-
+  Understand what Certificate Manager stores, how each change becomes a version
+  you can revert, and how a Workload domain uses a certificate.
+meta_tags: 'certificate manager, how it works, api v6, versions, version history, revert, server certificate, trusted ca certificate, crl, csr, bindings, domains, mtls, tls'
+namespace: documentation_products_certificate_manager_how_it_works_v6
+permalink: /documentation/platform/certificate-manager/how-it-works/v6/
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_certificate_manager_how_it_works
+  v3: documentation_products_certificate_manager_how_it_works
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+An HTTPS connection starts with a handshake in which the server presents a certificate whose names cover the hostname the client asked for. A server that also checks its clients needs the certificate of the authority that signs their certificates. It also needs the list of client certificates that authority revoked.
+
+[Certificate Manager](/en/documentation/platform/certificate-manager/v6/) is a Platform Resource that stores the certificates and certificate revocation lists (CRLs) a [Workload](/en/documentation/fundamentals/deployments/#workloads-and-environments) uses for Transport Layer Security (TLS). Each change to a certificate or a CRL becomes a version, and a revert brings an earlier version back.
+
+How Azion requests a Let's Encrypt certificate is on [Issuance and renewal](/en/documentation/platform/certificate-manager/issuance-and-renewal/v6/), and every field is on [Certificates](/en/documentation/platform/certificate-manager/certificates/v6/). The sections cover what Certificate Manager stores, versions and revert, certificates on a Workload, and how a change reaches traffic.
+
+---
+
+## What Certificate Manager stores
+
+Certificate Manager stores two kinds of certificate, server and Trusted CA, plus CRLs, and it creates certificate signing requests.
+
+A server certificate is a TLS certificate for your own domains, which a Workload presents in the handshake to prove it holds a hostname. You upload it with its private key, as `type` `edge_certificate` in the API, or Azion requests it from Let's Encrypt and manages it for you.
+
+A domain that Azion generates needs no server certificate. The Azion SAN certificate, Azion's own, covers the domains under `azion.run` and the Workload domain under `zone.azionedge.net`. A domain of your own needs a server certificate whose names cover it.
+
+For example, a Workload reached only on its `azion.run` domain serves HTTPS with nothing in Certificate Manager. Once that Workload lists `www.example.com` among its domains, that domain needs a server certificate.
+
+A Trusted CA certificate is the certificate of a certificate authority (CA) that you trust to sign client certificates, as `type` `trusted_ca_certificate`. A Workload with mutual TLS (mTLS) on checks each client certificate against it. In the `enforce` mode, a client that presents no client certificate fails the handshake, and a client certificate that the CA signed passes.
+
+A CRL is the list of certificates that a CA revoked before their expiration date, signed by that CA. Certificate Manager reads the issuer and the update dates from the list itself. In the `enforce` mode, a Workload with mTLS on refuses a client certificate that one of its CRLs revokes.
+
+A certificate signing request (CSR) is the request you submit to a CA to obtain a certificate of your own. Certificate Manager creates the CSR and generates its private key, which Azion keeps and the API never returns. The certificate that the CA signs then completes that same entry in Certificate Manager.
+
+---
+
+## Versions and revert
+
+Every change to a certificate or a CRL saves a new version, and a revert brings an earlier version back as a new one.
+
+Certificate Manager builds each new version itself, with no build step to call. The version is `queued`, reaches `ready` in about 2 seconds, and becomes the current version, while the version it replaces moves to `archived`. A change to a certificate's name alone also saves a version.
+
+The history keeps every version with the certificate or the CRL it was saved with, so it shows which content each version held. A revert copies an archived version into a new version, which becomes current in about 1 second, and the version it replaces moves to `archived`. The new version names the copied one in `source_version_id`, so a revert removes no version from the history.
+
+For example, a certificate you uploaded can lack a name that one of your domains needs. A revert to the archived version then serves the previous certificate again, with no new upload. To revert a certificate from Azion Console or the API, refer to [Revert to an earlier version](/en/documentation/platform/certificate-manager/quickstart/v6/#optional-revert-to-an-earlier-version).
+
+The price of this model is that no change waits for a release. A new version is current as soon as it is ready, and the domains that use the certificate serve it. An [Application](/en/documentation/platform/applications/v6/) or a [Firewall](/en/documentation/platform/firewall/v6/) works the other way: a draft is built into a version, and a [Release](/en/documentation/fundamentals/releases/) puts that version in traffic. For the states of both models, refer to [Versions](/en/documentation/fundamentals/versions/#history-and-revert).
+
+---
+
+## Certificates on a Workload
+
+A Workload sets one server certificate per domain, and its mTLS settings take a Trusted CA certificate and CRLs.
+
+A Workload lists its domains in its bindings, and each binding pairs an [Environment](/en/documentation/fundamentals/environments/) with a [Deployment](/en/documentation/fundamentals/deployments/). Each domain carries its own `certificate`, the ID of a server certificate, so two domains of one Workload can present two different certificates.
+
+With `certificate` set to `null`, the domain presents the Azion SAN certificate. For the fields of a binding, refer to [Domains](/en/documentation/fundamentals/environments/#domains).
+
+The Workload's `mtls` settings take the Trusted CA certificate in `config.certificate`, the CRLs in `config.crl`, and `verification`, which is `enforce` or `permissive`. For each field, refer to [Where a Workload uses a certificate](/en/documentation/platform/certificate-manager/certificates/v6/#where-a-workload-uses-a-certificate).
+
+Certificates stay apart from the Workload, so the same certificate can sit on several domains, and replacing it changes no Workload. The price is two separate checks. The API does not compare a certificate's names with the domain that uses it, so it accepts a certificate that does not cover the domain. That mismatch surfaces only when a client checks the names, as a failed handshake.
+
+The API does refuse a Trusted CA certificate on a domain, and it refuses to delete a certificate or a CRL that a Workload uses. For those errors, refer to [Errors](/en/documentation/platform/certificate-manager/certificates/v6/#errors).
+
+---
+
+## How a change reaches traffic
+
+A new current version of a certificate or a CRL reaches traffic with no change to the Workload and no Release.
+
+Thick arrows carry a change you make, solid arrows carry the client's request, and dotted arrows carry the response. Each label starts with the number of its step below.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  You(["You"])
+  Client(["Client"])
+  CM["Certificate Manager"]
+  Current["certificate: current version"]
+  Archived["certificate: archived version"]
+  DC["data center"]
+  You ==>|"1. upload or change"| CM
+  CM ==>|"2. saves and builds"| Current
+  CM ==>|"3. archives"| Archived
+  You ==>|"4. revert"| CM
+  Archived ==>|"4. copied"| Current
+  Current ==>|"5. reaches"| DC
+  Client -->|"6. TLS handshake"| DC
+  DC -.->|"6. current certificate"| Client
+```
+
+1. You upload a certificate or change one, from Azion Console or the API.
+2. Certificate Manager saves the change as a new version and builds it, and that version becomes current in about 2 seconds.
+3. The version it replaces moves to `archived` and stays in the history.
+4. A revert copies an archived version into a new current version.
+5. The current version reaches the data centers with no Workload change and no Release.
+6. In the TLS handshake for a domain that uses the certificate, the data center presents the current version to the client.
+
+A new version reaches traffic within 20 seconds, but it does not reach every request at once. For up to about 3 minutes after a change or a revert, some requests can still receive the previous certificate. When you replace a certificate, keep the previous one valid until that time has passed.
+
+A new CRL version behaves the same way. A client certificate that the new list revokes is refused within seconds. For up to about 3 minutes, some requests can still pass with the previous list.
+
+A change to the certificate that a domain uses is a change to the Workload instead. It saves a new version of the Workload, which reaches the data centers within seconds, with no Release.
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Certificates" href="/en/documentation/platform/certificate-manager/certificates/v6/">Every field of a certificate, a CSR, and a CRL, with the version fields and the errors behind this page.</DocItem>
+  <DocItem title="Certificate Manager quickstart" href="/en/documentation/platform/certificate-manager/quickstart/v6/">Upload a server certificate, set it on a domain, and revert it to an earlier version.</DocItem>
+  <DocItem title="Issuance and renewal" href="/en/documentation/platform/certificate-manager/issuance-and-renewal/v6/">What a Let's Encrypt request takes and returns, and what its version does not report.</DocItem>
+  <DocItem title="Versions" href="/en/documentation/fundamentals/versions/">The states of a version and the actions each one takes, for every resource with versions.</DocItem>
+</ItemList>
+</FrameBox>
