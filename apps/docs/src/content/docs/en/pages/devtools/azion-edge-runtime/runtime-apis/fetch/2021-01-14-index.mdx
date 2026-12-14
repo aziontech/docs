@@ -49,13 +49,15 @@ The `init` object takes these options. `method`, `headers`, `body`, and `redirec
 
 ## Limits
 
-In a deployed function, Azion Runtime limits how long one `fetch()` call waits at three points:
+In a deployed function, Azion Runtime limits how long one `fetch()` call waits at three points. Past each limit, the call or the read of its body ends as follows:
 
-- 20 seconds to connect to the server.
-- 60 seconds to receive the response headers.
-- 60 seconds between two chunks of a body sent without a `Content-Length` header.
+| Wait | Limit | Past the limit |
+| --- | --- | --- |
+| Connection to the server | 20 seconds | `fetch()` resolves to a `502 Bad Gateway` response. |
+| Response headers | 60 seconds | `fetch()` resolves to a `502 Bad Gateway` response. |
+| Time between two chunks of a body sent without a `Content-Length` header | 60 seconds | A pending `read()` or `text()` rejects with `TypeError: error reading a body from connection`. |
 
-Each limit applies to one call, so the next `fetch()` in the same invocation gets the full time again. The 20-second limit covers only the connection, and reading the body falls under the 60-second limit between two chunks. That limit counts the time between two chunks, not the whole transfer, so a body whose chunks arrive less than 60 seconds apart can take longer in total.
+Each limit applies to one call, so the next `fetch()` in the same invocation gets the full time again. The 20-second limit covers only the connection, and reading the body falls under the 60-second limit between two chunks. That limit counts the time between two chunks, not the whole transfer. As a result, a body whose chunks arrive less than 60 seconds apart can take longer in total.
 
 The wall-clock ceiling of the invocation still applies: 5 minutes, I/O wait included. One invocation can also make a limited number of outbound `fetch()` calls, and a function processes a body up to a maximum size. For these values, refer to [Functions limits](/en/documentation/platform/functions/limits/).
 
@@ -67,12 +69,22 @@ When the signal expires, the pending `fetch()` call rejects with an error whose 
 
 ## Errors
 
-In a deployed function, `fetch()` and the reads of its response body reject with these errors:
+In a deployed function, `fetch()` and the reads of its response body report these errors. `fetch()` resolves to a `502 Bad Gateway` response, and the pending `fetch()`, `read()`, or `text()` call rejects with every other error:
 
 | Error | Cause | What to do |
 | --- | --- | --- |
+| `502 Bad Gateway` response | The connection to the server did not complete within 20 seconds. | Check that the server accepts connections on the host and the port of the URL. |
+| `502 Bad Gateway` response | The response headers did not arrive within 60 seconds. | Make the server answer within 60 seconds. To stop waiting earlier, pass `AbortSignal.timeout()` as `signal`. |
+| `502 Bad Gateway` response | The host name of the server did not resolve in the Domain Name System (DNS). The body of the response is `Can't resolve upstream address.` | Check the host name in the URL. |
+| `502 Bad Gateway` response | The Transport Layer Security (TLS) certificate of the server is not valid, such as an expired or a self-signed certificate. | Install a valid certificate on the server. |
+| `502 Bad Gateway` response | The server refused the connection, or closed it before it sent a response. | Check that the server listens on the port of the URL. |
+| `TypeError: error reading a body from connection` | The server sent no data for 60 seconds between two chunks of a body sent without a `Content-Length` header. A pending `read()` or `text()` rejects with this error. | Catch the rejection: the bytes read before it are only part of the body. To stop reading earlier, pass `AbortSignal.timeout()` as `signal`. |
 | `TimeoutError: Signal timed out.` | The `AbortSignal.timeout()` passed as `signal` expired before the response arrived, or while your code read the body. The error is a `DOMException` whose `name` is `TimeoutError`. | Catch the rejection and check `error.name`, or pass a longer timeout. |
 | `TypeError: Fetch failed: Encountered redirect while redirect mode is set to 'error'` | The server answered with a redirect, and `redirect` is `error`. | Set `redirect` to `follow` or `manual`, or catch the rejection. |
+
+A `try`/`catch` around `fetch()` does not catch a `502 Bad Gateway`, because the promise resolves. Check `response.ok` or `response.status` before you read the body. The body of this `502` is empty in every case except the DNS one. A `502` that the server sends carries the same status, so the status alone does not tell the two apart.
+
+When a function returns the response of `fetch()` unchanged, such as with `return fetch(url)`, the client receives the `502`. Past the 60-second header limit, Azion can send the client a `504 Gateway Time-out` instead. When the server sends no data for 60 seconds between two chunks, the client receives only the part sent before the limit. The response ends before it is complete.
 
 ---
 
