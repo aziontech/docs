@@ -15,6 +15,7 @@ permalink: /documentation/fundamentals/releases/
 import FrameBox from '@aziontech/webkit/frame-box'
 import ItemList from '@aziontech/webkit/item-list'
 import DocItem from '@aziontech/webkit/doc-item'
+import Code from '~/components/webkit/CodeBlock.vue'
 
 A Release is a set of resource versions in a [Deployment](/en/documentation/fundamentals/deployments/), each one identified by its `version_id`. A Release takes effect only when it is activated. Then the Workloads bound to the Deployment serve the versions it carries.
 
@@ -96,10 +97,10 @@ The `traffic_role` field says whether a ready Release is in effect in its Deploy
 | --- | --- |
 | `ACTIVE` | The Release is the one in effect in the Deployment. |
 | `VALID_URL` | The Release answers part of the requests. In a `versioned_urls` Deployment, each activated Release takes this role and answers on its own URL. In a `single_version` Deployment with skew protection on, the Release that an activation replaces takes this role and answers the visitors pinned to it. |
-| `CANDIDATE` | The Release is the candidate of a gradual rollout and receives a share of the requests. |
+| `CANDIDATE` | The Release runs a gradual rollout beside the `ACTIVE` Release and receives a share of the requests. |
 | `INACTIVE` | The Release is not in effect. |
 
-The API has no setting that starts a gradual rollout: a `build_and_activate` request with a `strategy` object answers `400` with code `10000`. Azion Console labels the current Release **Live**, a `VALID_URL` Release of a `single_version` Deployment **Pinned**, and the other ready Releases **Inactive**.
+A request with a `canary` object makes a Release `CANDIDATE`, as [Gradual rollout](/en/documentation/fundamentals/releases/#gradual-rollout) describes. Azion Console labels the current Release **Live**, a `VALID_URL` Release of a `single_version` Deployment **Pinned**, and the other ready Releases **Inactive**. It labels the `CANDIDATE` Release **Rollout** with its percentage, such as **Rollout 10%**.
 
 To list the Releases in effect in every Deployment of the account, send `GET https://api.azion.com/v6/deployments/releases?traffic_role=active`. The request returns the `ACTIVE` and the `VALID_URL` Releases. The value is lowercase, and `ACTIVE` returns an empty list.
 
@@ -114,8 +115,8 @@ Each action is a request under `https://api.azion.com/v6/deployments/<deployment
 | Create | `POST /releases` | None | A new Release in `draft`, `INACTIVE` |
 | Change | `PUT` or `PATCH /releases/<release-id>` | `draft` or `ready` | A ready Release stays as it is, and a new draft carries the change |
 | Build | `POST /releases/<release-id>/build` | `draft` or `error` | `queued`, then `ready` |
-| Activate | `POST /releases/<release-id>/activate` | `ready` | `ACTIVE`, or `VALID_URL` in a `versioned_urls` Deployment; the previous active Release becomes `INACTIVE`, or `VALID_URL` with skew protection on |
-| Build and activate | `POST /build_and_activate` | None | A new Release, built and `ACTIVE`, or `VALID_URL` in a `versioned_urls` Deployment |
+| Activate | `POST /releases/<release-id>/activate` | `ready` | `ACTIVE`, or `VALID_URL` in a `versioned_urls` Deployment; the previous active Release becomes `INACTIVE`, or `VALID_URL` with skew protection on. With `canary`, the Release becomes `CANDIDATE` beside the `ACTIVE` Release. |
+| Build and activate | `POST /build_and_activate` | None | A new Release, built and `ACTIVE`, `VALID_URL` in a `versioned_urls` Deployment, or `CANDIDATE` with `canary` |
 | Patch and activate | `POST /releases/<release-id>/patch_and_activate` | `ready` | A new Release with the changes, built and `ACTIVE` |
 | Cancel | `POST /releases/<release-id>/cancel` | `queued` or `building` | `canceled` |
 | Archive | `POST /releases/<release-id>/archive` | `ready`, and `INACTIVE` or still serving pinned visitors | `archived` |
@@ -150,6 +151,42 @@ Replace `<deployment-id>` with the ID of the Deployment, `<application-id>` with
 ```
 
 The Release reaches `ready` and the `ACTIVE` role without another request. Read it with a `GET` on `/releases/<release-id>` to confirm both.
+
+---
+
+## Gradual rollout
+
+A _gradual rollout_ is a canary: the API runs a Release beside the `ACTIVE` Release instead of activating it. That Release, the _candidate_, takes the `traffic_role` `CANDIDATE`, and its `canary` field returns `percentage`, `cookie_name`, and `cookie_ttl_seconds`. On any other role, `canary` is `null`.
+
+To start a gradual rollout, send a `canary` object in the body of `POST /build_and_activate` or `POST /releases/<release-id>/activate`. The object takes these fields:
+
+| Field | Type | Required | In Azion Console | Description |
+| --- | --- | --- | --- | --- |
+| `percentage` | integer | Yes | **Traffic percentage** | In percent, from 0 to 100 |
+| `cookie_name` | string | No | **Cookie name** | Name of the cookie that pins a visitor to the candidate or to the `ACTIVE` Release |
+| `cookie_ttl_seconds` | integer | No | **Cookie TTL** | In seconds, from 1 to 2,147,483,647 |
+
+A `cookie_name` takes 1 to 64 characters: letters, digits, and the symbols `` !#$%&'*.^_`|~+- ``. The name `__azdeploy_skew` is reserved for [skew protection](/en/documentation/fundamentals/skew-protection/), so the API refuses it.
+
+Without `canary`, `activate` activates the Release. On the candidate, that activation concludes the gradual rollout, and on the `ACTIVE` Release, it aborts the gradual rollout.
+
+For example, to start a gradual rollout of a ready Release with a `percentage` of 10, send this body to `POST /releases/<release-id>/activate`:
+
+<Code client:visible lang="json" code={`{
+  "canary": {
+    "percentage": 10
+  }
+}`} />
+
+The Release takes the `traffic_role` `CANDIDATE`.
+
+In Azion Console, the **Gradual rollout** switch sends `canary` from the **Review and deploy** page, the deploy drawer, and the creation flow of a resource. **Traffic percentage** starts at 10, and **Cookie name** and **Cookie TTL**, when they are empty, use `__azdeploy_candidate` and 3,600 seconds. The switch appears only when all of these hold:
+
+- The Deployment has the _Single_ policy.
+- Its `ACTIVE` Release is in the `ready` state.
+- No gradual rollout is in progress.
+
+In Azion Console, the list of Releases offers three actions on the candidate: **Change traffic percentage**, **Conclude rollout**, and **Abort rollout**. The Console also warns before a deploy or an activation of another Release that ends a gradual rollout in progress. The warning says that the rollout ends and that all traffic goes to the Release that you deploy or activate.
 
 ---
 
@@ -193,6 +230,7 @@ A request on a Release also answers `409` in these cases:
 - **A new Release**: the Deployment already holds 20 draft Releases.
 - **A change to a Release**: the Release is building or being removed, the draft limit is reached, or the Deployment is being deleted.
 - **An activation**: the Release is not ready, the limit of active Releases is reached, another activation is in progress, or the Deployment is being deleted.
+- **A promotion**: the Release is not ready, or the target Deployment is being deleted.
 - **A delete of a Release**: the Release is in use, or an operation on it is in progress.
 
 ---
