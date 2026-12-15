@@ -1,5 +1,44 @@
 # Changelog
 
+## [2.13.0](https://github.com/aziontech/docs/compare/docs-v2.12.0...docs-v2.13.0) (2026-12-15)
+
+
+### Features
+
+* **applications:** add an optional Firewall stage to the Applications quickstart v6 ([#2806](https://github.com/aziontech/docs/issues/2806)) ([a339526](https://github.com/aziontech/docs/commit/a33952698d2d9645bdd36f1484ffd898c2f86e39))
+* **cache:** add the API v6 guide to change the cache TTL through staging ([#2805](https://github.com/aziontech/docs/issues/2805)) ([10ef970](https://github.com/aziontech/docs/commit/10ef970dc671f9c5a7f9d2c58b646fd1c7b0ab04))
+* **certificate-manager:** add the API v6 pages of the Certificate Manager section ([#2804](https://github.com/aziontech/docs/issues/2804)) ([5b02e6b](https://github.com/aziontech/docs/commit/5b02e6b008241a2d1611c82041e26086b05aa927))
+* **firewall:** add the API v6 pages of the Firewall section ([#2802](https://github.com/aziontech/docs/issues/2802)) ([54f1f09](https://github.com/aziontech/docs/commit/54f1f09983c77483cc5dd6296d96ba41f12b4b85))
+* **functions:** add the API v6 guide to manage Variables and secrets per Environment ([#2811](https://github.com/aziontech/docs/issues/2811)) ([da50407](https://github.com/aziontech/docs/commit/da50407e248d9a0fd86266f4d550ddfafdf213d6))
+* **fundamentals:** add the API v6 skew protection page ([#2807](https://github.com/aziontech/docs/issues/2807)) ([3eb7013](https://github.com/aziontech/docs/commit/3eb70138b6fb545080027af7148eb3e1aa2b56af))
+* **fundamentals:** add the Platform resources page ([#2823](https://github.com/aziontech/docs/issues/2823)) ([965fd91](https://github.com/aziontech/docs/commit/965fd91e2bb14dfc8f82389fd977cf978a249760))
+* **guides:** add the API v6 guide to preview changes on a restricted URL ([#2812](https://github.com/aziontech/docs/issues/2812)) ([8322181](https://github.com/aziontech/docs/commit/832218140a2a7f3f83eeca593acab8b49c102dae))
+* **guides:** add the API v6 guides to promote a reviewed Release to production and undo a change ([#2819](https://github.com/aziontech/docs/issues/2819)) ([3beacb5](https://github.com/aziontech/docs/commit/3beacb51944c1cff3bf33fd1f2e9c200af7da308))
+* **guides:** add the API v6 guides to update production in one step and update several sites with one deploy ([#2821](https://github.com/aziontech/docs/issues/2821)) ([d3de84d](https://github.com/aziontech/docs/commit/d3de84dfc1258a9cca34e555fb0ab04f9edd6a48))
+* **real-time-events:** add the Console view, Azion Query Language, and predefined sessions pages ([#2796](https://github.com/aziontech/docs/issues/2796)) ([ab1ebf2](https://github.com/aziontech/docs/commit/ab1ebf27a5bc8d338d2b7b28d83471801cc6cf9c))
+* **waf:** add the attack lists reference and guide, and cover them on the WAF pages ([#2813](https://github.com/aziontech/docs/issues/2813)) ([0b21063](https://github.com/aziontech/docs/commit/0b21063c23f6a1b1f10ba48fb81c5130958103ea))
+* **workloads:** add the API v6 pages of the Workloads section ([#2797](https://github.com/aziontech/docs/issues/2797)) ([23c5c99](https://github.com/aziontech/docs/commit/23c5c9974c7687dbe09c6cd15ca5f7c9a27b8928))
+
+
+### Bug Fixes
+
+* **cli:** cover the empty storage folder, the 404 that persists, and the second address in CLI troubleshooting ([#2810](https://github.com/aziontech/docs/issues/2810)) ([701b0e2](https://github.com/aziontech/docs/commit/701b0e2b64c97897728ee8c611fb0ab4a04caaff))
+* **data-stream:** cover both Azion Console views when confirming a delivery ([#2816](https://github.com/aziontech/docs/issues/2816)) ([aee6137](https://github.com/aziontech/docs/commit/aee6137335735086f12ffedcb99a5cf90ff6edf6))
+* **firewall:** cover both Azion Console views when reading WAF, Bot Manager, and SIEM records ([#2817](https://github.com/aziontech/docs/issues/2817)) ([6f37e56](https://github.com/aziontech/docs/commit/6f37e56e2585956a2d156b5feffe666d858672dd))
+* **functions:** cover both Azion Console views when reading Real-Time Events ([#2818](https://github.com/aziontech/docs/issues/2818)) ([f4d716f](https://github.com/aziontech/docs/commit/f4d716fe45e37b55d46b23607ff68cbceb513f65))
+* **fundamentals:** list each error code once in the Deployments and Releases tables ([#2800](https://github.com/aziontech/docs/issues/2800)) ([05a4d11](https://github.com/aziontech/docs/commit/05a4d11b0e770c5f6c40e10eecec498b15f849fd))
+* **fundamentals:** make Azion the subject of the deploy model and correct its pages against the API ([#2824](https://github.com/aziontech/docs/issues/2824)) ([ba66406](https://github.com/aziontech/docs/commit/ba664065f4c68e22160cf58b6e07636cc3222a7f))
+* **real-time-events:** cover both Azion Console views in the section pages and guides ([#2799](https://github.com/aziontech/docs/issues/2799)) ([501f637](https://github.com/aziontech/docs/commit/501f637d57dd118ed20d28d818f49b093e3c1943))
+* **real-time-events:** say that like needs % to find a value inside a field ([#2820](https://github.com/aziontech/docs/issues/2820)) ([7b394d1](https://github.com/aziontech/docs/commit/7b394d197e09f22d11d1340a86bbfcb6b3ea62ba))
+
+
+### Documentation
+
+* **console:** cover the December Azion Console changes on Real-Time Metrics, Connectors, sign-in, sign-up, and API v6 releases ([#2815](https://github.com/aziontech/docs/issues/2815)) ([6c38aa9](https://github.com/aziontech/docs/commit/6c38aa9e2c5ab0750140eb75c6a91bed12436215))
+* **release-notes:** add the December 9, 11, and 14, 2026 releases of Azion Console and WAF ([#2814](https://github.com/aziontech/docs/issues/2814)) ([8803185](https://github.com/aziontech/docs/commit/880318576345cfe0336533e339bcc16b0759fd3c))
+* **runtime:** document the fetch 502 response and the body read error ([#2809](https://github.com/aziontech/docs/issues/2809)) ([5ec9f83](https://github.com/aziontech/docs/commit/5ec9f830232b3b1accc54dc2981b9d695cde5397))
+* **style-guide:** add the three readers, the platform as subject, and the effect wording rules ([#2822](https://github.com/aziontech/docs/issues/2822)) ([5eec397](https://github.com/aziontech/docs/commit/5eec39707d8a577ffc1c3527c5ded3eea6c490a3))
+
 ## [2.12.0](https://github.com/aziontech/docs/compare/docs-v2.11.0...docs-v2.12.0) (2026-12-11)
 
 
