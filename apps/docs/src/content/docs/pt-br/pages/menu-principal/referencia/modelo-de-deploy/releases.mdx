@@ -15,6 +15,7 @@ permalink: /documentacao/fundamentos/releases/
 import FrameBox from '@aziontech/webkit/frame-box'
 import ItemList from '@aziontech/webkit/item-list'
 import DocItem from '@aziontech/webkit/doc-item'
+import Code from '~/components/webkit/CodeBlock.vue'
 
 Uma Release é um conjunto de versões de recursos em um [Deployment](/pt-br/documentacao/fundamentos/deployments/), cada uma fixada pelo `version_id` dela. Uma Release não muda nenhum tráfego até ser ativada. Depois disso, os Workloads vinculados ao Deployment servem as versões que ela leva.
 
@@ -92,10 +93,10 @@ O campo `traffic_role` informa como uma Release pronta participa do tráfego do 
 | --- | --- |
 | `ACTIVE` | A Release serve o tráfego do Deployment. |
 | `VALID_URL` | A Release responde a uma parte das requisições. Em um Deployment `versioned_urls`, cada Release ativada recebe esse papel e responde na própria URL. Em um Deployment `single_version` com o skew protection ligado, a Release que uma ativação substitui recebe esse papel e responde aos visitantes fixados nela. |
-| `CANDIDATE` | A Release é a candidata de um gradual rollout e recebe uma parte do tráfego. |
+| `CANDIDATE` | A Release roda um gradual rollout ao lado da Release `ACTIVE` e recebe uma parte do tráfego. |
 | `INACTIVE` | A Release não serve tráfego. |
 
-A API v6 não tem uma configuração que inicie um gradual rollout: uma requisição `build_and_activate` com um objeto `strategy` responde `400` com o código `10000`. O Azion Console rotula a Release atual como **Live**, uma Release `VALID_URL` de um Deployment `single_version` como **Pinned** e as outras Releases prontas como **Inactive**.
+Uma requisição com um objeto `canary` deixa uma Release `CANDIDATE`, como descreve [Gradual rollout](/pt-br/documentacao/fundamentos/releases/#gradual-rollout). O Azion Console rotula a Release atual como **Live**, uma Release `VALID_URL` de um Deployment `single_version` como **Pinned** e as outras Releases prontas como **Inactive**. Ele rotula a Release `CANDIDATE` como **Rollout** com a porcentagem dela, como **Rollout 10%**.
 
 Para listar as Releases que servem tráfego em todos os Deployments da conta, envie `GET /deployments/releases?traffic_role=active`.
 
@@ -110,8 +111,8 @@ Cada ação é uma requisição sob `https://api.azion.com/v6/deployments/<deplo
 | Criar | `POST /releases` | Nenhum | Uma nova Release em `draft`, `INACTIVE` |
 | Mudar | `PUT` ou `PATCH /releases/<release-id>` | `draft` ou `ready` | Uma Release pronta continua igual, e um novo draft leva a mudança |
 | Build | `POST /releases/<release-id>/build` | `draft` ou `error` | `queued`, depois `ready` |
-| Ativar | `POST /releases/<release-id>/activate` | `ready` | `ACTIVE`, ou `VALID_URL` em um Deployment `versioned_urls`; a Release ativa anterior fica `INACTIVE`, ou `VALID_URL` com o skew protection ligado |
-| Build e ativação | `POST /build_and_activate` | Nenhum | Uma nova Release, com build feito e `ACTIVE` |
+| Ativar | `POST /releases/<release-id>/activate` | `ready` | `ACTIVE`, ou `VALID_URL` em um Deployment `versioned_urls`; a Release ativa anterior fica `INACTIVE`, ou `VALID_URL` com o skew protection ligado. Com `canary`, a Release fica `CANDIDATE` ao lado da Release `ACTIVE`. |
+| Build e ativação | `POST /build_and_activate` | Nenhum | Uma nova Release, com build feito e `ACTIVE`, ou `CANDIDATE` com `canary` |
 | Mudança e ativação | `POST /releases/<release-id>/patch_and_activate` | `ready` | Uma nova Release com as mudanças, com build feito e `ACTIVE` |
 | Cancelar | `POST /releases/<release-id>/cancel` | `queued` ou `building` | `canceled` |
 | Arquivar | `POST /releases/<release-id>/archive` | `ready`, e `INACTIVE` ou fixada pelo skew protection | `archived` |
@@ -144,6 +145,42 @@ Substitua `<deployment-id>` pelo ID do Deployment, `<application-id>` pelo ID da
 ```
 
 A Release chega a `ready` e ao papel `ACTIVE` sem outra requisição. Leia a Release com um `GET` em `/releases/<release-id>` para confirmar os dois.
+
+---
+
+## Gradual rollout
+
+Um _gradual rollout_ é um canary: a API roda uma Release ao lado da Release `ACTIVE` em vez de ativá-la. Essa Release, a _candidata_, recebe o `traffic_role` `CANDIDATE`, e o campo `canary` dela retorna `percentage`, `cookie_name` e `cookie_ttl_seconds`. Em qualquer outro papel, `canary` é `null`.
+
+Para iniciar um gradual rollout, envie um objeto `canary` no corpo de `POST /build_and_activate` ou de `POST /releases/<release-id>/activate`. O objeto aceita estes campos:
+
+| Campo | Tipo | Obrigatório | No Azion Console | Descrição |
+| --- | --- | --- | --- | --- |
+| `percentage` | integer | Sim | **Traffic percentage** | Em porcentagem, de 0 a 100 |
+| `cookie_name` | string | Não | **Cookie name** | Nome do cookie que fixa um visitante na candidata ou na Release `ACTIVE` |
+| `cookie_ttl_seconds` | integer | Não | **Cookie TTL** | Em segundos, de 1 a 2.147.483.647 |
+
+Um `cookie_name` aceita de 1 a 64 caracteres: letras, dígitos e os símbolos `` !#$%&'*.^_`|~+- ``. O nome `__azdeploy_skew` é reservado ao [skew protection](/pt-br/documentacao/fundamentos/skew-protection/), então a API o recusa.
+
+Sem `canary`, `activate` ativa a Release. Na candidata, essa ativação conclui o gradual rollout e, na Release `ACTIVE`, ela aborta o gradual rollout.
+
+Por exemplo, para iniciar um gradual rollout de uma Release pronta com uma `percentage` de 10, envie este corpo para `POST /releases/<release-id>/activate`:
+
+<Code client:visible lang="json" code={`{
+  "canary": {
+    "percentage": 10
+  }
+}`} />
+
+A Release recebe o `traffic_role` `CANDIDATE`.
+
+No Azion Console, o switch **Gradual rollout** envia `canary` pela página **Review and deploy**, pela gaveta de deploy e pelo fluxo de criação de recursos. **Traffic percentage** começa em 10, e **Cookie name** e **Cookie TTL**, quando ficam vazios, usam `__azdeploy_candidate` e 3.600 segundos. O switch aparece só nestas condições:
+
+- O Deployment tem a política _Single_.
+- A Release `ACTIVE` dele está no estado `ready`.
+- Nenhum gradual rollout está em andamento.
+
+No Azion Console, a lista de Releases oferece três ações na candidata: **Change traffic percentage**, **Conclude rollout** e **Abort rollout**. O Console também avisa antes de um deploy ou de uma ativação de outra Release que encerra um gradual rollout em andamento. O aviso diz que o rollout termina e que todo o tráfego vai para a Release do deploy ou da ativação.
 
 ---
 
