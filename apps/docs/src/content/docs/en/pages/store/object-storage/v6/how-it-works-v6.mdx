@@ -1,0 +1,157 @@
+---
+title: How Object Storage works
+description: >-
+  Understand how an object is stored and reached, what the access level decides,
+  how changes take effect without a Release, and how a delete works.
+meta_tags: 'object storage, how it works, bucket, object key, prefix, rename, workloads access, connector, release, bucket state, grace period, s3, api v6'
+namespace: documentation_products_object_storage_how_it_works_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_object_storage_how_it_works
+  v3: documentation_products_object_storage_how_it_works
+permalink: /documentation/platform/object-storage/how-it-works/v6/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+An object store is a storage service that keeps each file as one object, under a key that you choose. A write stores the whole object, and a read returns all of it or a range of its bytes. A key can look like a path, while the container stays flat: a folder is only the shared start of several keys.
+
+[Object Storage](/en/documentation/platform/object-storage/v6/) is a Platform Resource that stores files as objects in buckets, which your [Applications](/en/documentation/platform/applications/v6/) can serve to your users. A bucket is the container that holds objects directly, and buckets do not nest. An object is a file stored in a bucket, together with the key it is stored under and the content type it is served with.
+
+The fields, the operations, and their bounds are on [Buckets and objects](/en/documentation/platform/object-storage/buckets-and-objects/v6/), and the S3 protocol and its credentials are on [S3 compatibility](/en/documentation/platform/object-storage/s3-compatibility/v6/). The sections below cover the object and its key, the request path, the access levels, changes outside Releases, object delivery, and deletion.
+
+---
+
+## The object and its key
+
+An upload names the bucket and the key, and the body of the request carries the content. The object exists once that request succeeds, so no step creates an empty object first. A write to a key that already holds an object replaces that object, and no request changes only part of an object.
+
+The key is the whole address of an object, and it can contain the forward slash (`/`). The Azion API, Azion Console, and the S3 protocol read a shared leading segment of several keys as a prefix. In their listings, `src/assets/logo.svg` appears under `src/` and then under `src/assets/`. A prefix exists only through the keys under it, as [Object keys and prefixes](/en/documentation/platform/object-storage/buckets-and-objects/v6/#object-keys-and-prefixes) describes.
+
+In a flat container, a rename rewrites the object. The Azion API renames an object with a `PATCH` that carries the new `object_key`. Azion copies the object to that key, then removes the old key.
+
+The copy and the removal are not atomic. When a step fails after the copy, the API answers `503`, and Azion undoes the copy when it can, so both keys can remain. A new key that is already in use is refused with `409` `10074` `Conflict`, unless the request sets `overwrite` to `true`.
+
+A rename acts on one object, so moving a prefix takes one rename for each object under it. For example, moving `src/assets/` to `static/` takes one `PATCH` for each key under `src/assets/`.
+
+You cannot configure object versioning on a bucket. So an object that must stay retrievable after a change goes under a new key, such as one that carries a version number. After a replace or a delete, the earlier version stays readable through the S3 protocol, as [Deletion and the grace period](#deletion-and-the-grace-period) explains.
+
+An upload also sets the content type stored with the object, which a download returns until the object is written again. [Content type](/en/documentation/platform/object-storage/buckets-and-objects/v6/#content-type) explains how Azion sets it, with or without a `Content-Type` header.
+
+---
+
+## The request path
+
+Two paths reach the same objects. On the _management path_, you and your tools create, upload, and delete objects. The _delivery path_ is how your users reach those objects through a [Workload](/en/documentation/fundamentals/deploy-model/#workloads-and-environments).
+
+Only the management path asks for a token or a credential. On the delivery path, the elements that reach the bucket carry neither. The settings of a [Connector](/en/documentation/platform/connectors/v6/) of type `storage` are a bucket and a prefix, and a [Function](/en/documentation/platform/functions/v6/) names only the bucket.
+
+The management path covers Azion Console, the [Azion API](/en/documentation/devtools/api/v6/), and the S3 protocol. A request to the Azion API carries a [personal token](/en/documentation/guides/platform/account-and-billing/personal-tokens/), and the S3 protocol signs each request with an S3 credential. The Azion API and the S3 endpoint refuse a request that carries neither with `401`. An S3 credential reaches only the buckets it names, or every bucket of the account when it names none.
+
+The delivery path runs from a Workload to the bucket. The diagram follows a request for `https://www.example.com/assets/logo.svg` on the delivery path, and a request from your own tools on the management path. Solid arrows carry the request, and dotted arrows carry the response. Each label starts with the number of its step below.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Client"])
+  Tools(["Your tools"])
+  WL["Workload"]
+  Dep["Deployment"]
+  Rel["Release: ACTIVE"]
+  App["Application: ready version"]
+  Conn["Connector: type storage"]
+  Fn["Function"]
+  Bucket[("Object Storage: bucket")]
+  Client -->|"1. request"| WL
+  WL -->|"1. Environment binding"| Dep
+  Dep -->|"2. active Release"| Rel
+  Rel -->|"2. ready versions"| App
+  App -->|"3. Set Connector"| Conn
+  Conn -->|"4. key"| Bucket
+  Bucket -.->|"4. object"| Conn
+  Conn -.->|"4. response"| App
+  App -.->|"4. response"| Client
+  App -->|"5. Run Function"| Fn
+  Fn -->|"5. azion:storage"| Bucket
+  Bucket -.->|"5. object"| Fn
+  Fn -.->|"5. response"| Client
+  Tools -->|"6. token or credential"| Bucket
+  Bucket -.->|"6. response"| Tools
+```
+
+1. The request reaches a Workload through one of its domains, here `www.example.com`. A binding of the Workload pairs an [Environment](/en/documentation/fundamentals/deploy-model/#workloads-and-environments), such as one named Production, with the [Deployment](/en/documentation/fundamentals/deploy-model/#deployments-and-releases) that serves the request.
+2. The Deployment serves its active [Release](/en/documentation/fundamentals/releases/), which carries a ready version of each resource, and that version of the Application processes the request.
+3. A rule of the Application matches the request and sets a Connector of type `storage` with the _Set Connector_ behavior.
+4. The Connector reads from its bucket the object whose key is the request path, preceded by the Connector's prefix when it has one. With no prefix, that key is `assets/logo.svg`. The bucket answers the Connector, the Application runs its Response Phase rules on that response, and the client receives the result.
+5. In place of a Connector, a rule with the _Run Function_ behavior invokes a Function Instance, which lets the Application run one of your Functions. That Function reads or writes objects through the `azion:storage` module of the [Storage runtime API](/en/documentation/devtools/runtime/api-reference/storage/), and the Function's response goes back to the client.
+6. Your tools reach the same bucket on the management path, with a personal token or an S3 credential.
+
+A Connector's prefix keeps part of each key out of the URL. For example, with the prefix `images`, a request for `/st/logo.txt` reads the object `images/st/logo.txt`.
+
+Creating a bucket serves none of its objects. On the delivery path, a rule has to set the Connector or invoke the Function that reaches the bucket. The active Release also has to carry a ready version of that Connector or that Function. Until it does, only the management path reaches the objects.
+
+A Function puts your code between the request and the bucket. Use one when your code decides about a request before it reads an object, such as an authentication check. A Function also fits when your code writes what a request carries into the bucket. A Connector reads objects with no code of yours, while a Function is code that you write and maintain.
+
+---
+
+## Access levels
+
+`workloads_access` sets the access level for your Workloads: whether they can read the objects of a bucket, read and write them, or neither. Azion Console labels the three levels _Read Only_, _Read & Write_, and _Restricted_.
+
+In the API, the three levels are `read_only`, `read_write`, and `restricted`. The level is a property of the bucket, not of a request or of a Connector. So every Workload that reaches the bucket meets the same level. For more information, refer to [Access levels](/en/documentation/platform/object-storage/buckets-and-objects/v6/#access-levels).
+
+The access level does not restrict the Azion API or the S3 protocol. A personal token writes to a `read_only` or a `restricted` bucket, and an S3 credential with the `writeFiles` capability writes to a `read_only` bucket. For example, a deployment pipeline can upload to a `read_only` bucket whose objects your Workloads can only read.
+
+The choice of a level cannot always be undone. A `restricted` bucket can move to `read_only` or `read_write`, but a bucket that is open to your Workloads cannot return to `restricted` (`10110`). A Connector of type `storage` refuses a `restricted` bucket with `28007`, so a bucket that stays `restricted` is out of reach of every Connector. Keep a bucket `restricted` from its creation when your Workloads must never read its objects.
+
+---
+
+## Changes outside Releases
+
+A bucket and an object have no versions: a change to a bucket or an object takes effect without a build and without a Release. The Application, the Connector, and the Function on the delivery path work another way. A change to one of them waits in a version of that resource until a build marks the version ready. It takes effect when a Release that carries that version is activated, as the [Deploy model](/en/documentation/fundamentals/deploy-model/) describes.
+
+An upload, a replacement, a rename, and a delete each take effect this way. For example, when a Connector of the active Release reads a bucket, an object that you upload to that bucket needs no new Release. [Versions](/en/documentation/fundamentals/deploy-model/#versions) lists the other resources that have no versions.
+
+The tradeoff is that your objects stay outside every Release. A rollback activates an earlier Release with the versions it served before, and the objects stay as they are. Two Environments whose Connectors read the same bucket also read the same objects. So content that you test in one Environment before the other goes in its own bucket or under its own prefix.
+
+A bucket also reports in its `state` field whether Azion applies the bucket's configuration yet. The field reads `queued`, `building`, `ready`, `deleting`, `deleted`, or `error`. A bucket created as `read_only` or `read_write` returns `queued` and later reads `ready`, while a bucket created as `restricted` carries `null`. An upload through the Azion API can follow the create while `state` still reads `queued`.
+
+---
+
+## Object delivery
+
+The [Terms of Service](/en/documentation/agreements/tos/) set the delivery path as the way objects reach your end users: through an Application that uses Connectors. Direct access to the objects, outside an Application, is subject to rate limits. An Application and its Connector can also generate billing by their own metrics.
+
+A pre-signed URL carries an S3 signature, so the S3 endpoint answers it for anyone who holds the URL. That request skips every Application, so it is direct access.
+
+Serving the objects through an Application puts its rules in front of every request. The Request Phase rules decide which requests reach the Connector, and the Response Phase rules run on what the bucket returns. For example, one rule can send `/assets/` to a Connector of type `storage`. Another rule then sends every other path to your origin through a Connector of type `http`.
+
+The tradeoff is the setup. A pre-signed URL needs only an S3 credential to sign it. The delivery path needs a rule, a Connector or a Function, and an active Release that carries their ready versions. In return, your rules apply to every request.
+
+---
+
+## Deletion and the grace period
+
+Deleting an object happens in two stages. The Azion API answers `204` with no body and stops listing the key at once, and a download of that key then answers `404` `17013`. The object itself is deleted permanently after a 24-hour grace period.
+
+An object deleted through the Azion API or with the S3 `DeleteObject` leaves a delete marker. An object replaced through either one keeps its earlier version. In both cases, the earlier version stays readable through the S3 protocol by its `VersionId`. `ListObjectVersions` lists those versions and delete markers. You cannot set how long an earlier version stays readable, and [S3 compatibility](/en/documentation/platform/object-storage/s3-compatibility/v6/) lists the operations the S3 endpoint answers.
+
+A bucket follows the same 24-hour window. A delete is refused with `400` `17006` while the bucket holds objects, or when an object was removed from it in the last 24 hours. So you cannot delete a bucket within 24 hours of removing its last object. A bucket that never held an object is deleted at once, with `204`.
+
+A bucket that a Connector references cannot be deleted: the `DELETE` answers `409` `17016`, as [Errors](/en/documentation/platform/object-storage/buckets-and-objects/v6/#errors) lists.
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Buckets and objects" href="/en/documentation/platform/object-storage/buckets-and-objects/v6/">The fields, the operations, and the errors behind every mechanism on this page.</DocItem>
+  <DocItem title="Connector settings" href="/en/documentation/platform/connectors/settings/v6/#storage">The bucket and the prefix of a Connector of type storage, which serves the objects of a bucket.</DocItem>
+  <DocItem title="Best practices" href="/en/documentation/platform/object-storage/best-practices/v6/">What to choose for keys, access levels, and delivery, and the tradeoff of each choice.</DocItem>
+  <DocItem title="Object Storage limits" href="/en/documentation/platform/object-storage/limits/v6/">The bounds these mechanisms work within, and what happens past each one.</DocItem>
+</ItemList>
+</FrameBox>

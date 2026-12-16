@@ -1,0 +1,183 @@
+---
+title: Best practices for Object Storage
+description: >-
+  Set access levels, object keys, content types, and S3 credentials so that
+  objects stay replaceable and reachable only by what needs them.
+meta_tags: 'object storage, best practices, workloads access, object key, versioning, content type, s3 credential, prefix, connector, grace period, api v6'
+namespace: documentation_products_object_storage_best_practices_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_object_storage_best_practices
+  v3: documentation_products_object_storage_best_practices
+permalink: /documentation/platform/object-storage/best-practices/v6/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+import Code from '~/components/webkit/CodeBlock.vue'
+
+Most of what goes wrong with stored files is decided before the first upload. A file replaced in place and a content type nobody set cost little to avoid at the start. So do write access where read access is enough and a credential that reaches every bucket in the account. Each one is expensive to change once your users depend on it.
+
+The practices below apply to the buckets and objects of [Object Storage](/en/documentation/platform/object-storage/v6/), and each practice that changes a setting or a request shows it. [How Object Storage works](/en/documentation/platform/object-storage/how-it-works/v6/) explains the mechanisms behind them. The practices cover, in order: the access level, versioned keys, the content type, the prefix, the S3 credential, the delivery path, and deletions.
+
+---
+
+## Give a bucket the lowest access level your Workloads need
+
+Create a bucket as `read_only` when your Workloads only read its objects, and as `read_write` only when they also write them. Keep a bucket `restricted` from its creation when no Workload must read it.
+
+`workloads_access` sets the access level for your [Workloads](/en/documentation/fundamentals/deploy-model/#workloads-and-environments): whether they can read the objects of a bucket, read and write them, or neither. Azion Console labels the three levels _Read Only_, _Read & Write_, and _Restricted_. A level wider than your Workloads need lets them read objects they should not reach, or write objects they only have to read. The access level does not restrict the Azion API or the S3 protocol, so your deployment tools still upload to a `read_only` bucket.
+
+This request creates a bucket that your Workloads can read and cannot write:
+
+<Code client:visible lang="bash" code={`curl --request POST \\
+\x20 --url https://api.azion.com/v6/workspace/storage/buckets \\
+\x20 --header 'Accept: application/json' \\
+\x20 --header 'Authorization: Token [TOKEN VALUE]' \\
+\x20 --header 'Content-Type: application/json' \\
+\x20 --data '{
+\x20 "name": "<your-bucket-name>",
+\x20 "workloads_access": "read_only"
+}'`} />
+
+A `201` carries the bucket under `data` with its `workloads_access`, and a later retrieve of the bucket returns the same field.
+
+The tradeoff is that one change cannot be undone. A `restricted` bucket can move to `read_only` or `read_write`, but a bucket that is open to your Workloads cannot return to `restricted` (`10110`). A [Connector](/en/documentation/platform/connectors/v6/) of type `storage` refuses a `restricted` bucket with `28007`.
+
+So start low, and raise the level when your Workloads must write: a `PATCH` to the bucket that carries `{"workloads_access": "read_write"}` raises it. For what each level covers, refer to [Access levels](/en/documentation/platform/object-storage/how-it-works/v6/#access-levels).
+
+---
+
+## Version an object's name instead of replacing it in place
+
+Give an object a key that changes when its content changes, and upload the new content under the new key.
+
+A write to a key in use replaces the object, and you cannot configure object versioning on a bucket, as [The object and its key](/en/documentation/platform/object-storage/how-it-works/v6/#the-object-and-its-key) explains. The replacement takes effect without a [Release](/en/documentation/fundamentals/releases/), and a rollback to an earlier Release leaves your objects as they are, per [Changes outside Releases](/en/documentation/platform/object-storage/how-it-works/v6/#changes-outside-releases). So a rollback cannot bring back the earlier content of a key that you replaced.
+
+While a deployment replaces several objects one request at a time, the bucket holds a mix of old and new content until the last request succeeds. Keys that carry a build identifier keep two builds of the same files apart:
+
+```text
+assets/app.4f2a9c.js
+assets/app.9b71e0.js
+assets/styles.4f2a9c.css
+```
+
+Both builds exist while a deployment runs, so whatever references the earlier key keeps reading the earlier content, and a rollback only points back at that key. The tradeoff is that old keys accumulate, so a deployment that versions its keys also removes the keys that nothing references.
+
+To find them, list the bucket with `prefix` set to `assets/` and follow `continuation_token` to the end. The list returns the keys of every build.
+
+---
+
+## Set the Content-Type header on every upload
+
+Send the `Content-Type` header on every upload request instead of relying on detection.
+
+Azion stores the type that the header carries. Without the header, Azion sets the type from the key's extension, not from the content, so text uploaded under a `.png` key is stored as `image/png`. `curl --data-binary` with no `Content-Type` header sends `application/x-www-form-urlencoded`, and Azion stores that type.
+
+A download returns the stored type until the object is written again. The tradeoff is that your upload script sets a type for each file. This upload stores a script with the JavaScript type:
+
+<Code client:visible lang="bash" code={`curl --request POST \\
+\x20 --url https://api.azion.com/v6/workspace/storage/buckets/<your-bucket-name>/objects/assets/app.4f2a9c.js \\
+\x20 --header 'Accept: application/json' \\
+\x20 --header 'Authorization: Token [TOKEN VALUE]' \\
+\x20 --header 'Content-Type: application/javascript' \\
+\x20 --data-binary '@./dist/app.4f2a9c.js'`} />
+
+The `Storage-Content-Type` header has no effect on the stored type, so a script that sends it in place of `Content-Type` does not set the type. To check the stored type, download the object: the `content-type` header of the response carries it. [Content type](/en/documentation/platform/object-storage/buckets-and-objects/v6/#content-type) lists the types Azion sets from an extension.
+
+---
+
+## Choose a prefix that matches what the Application serves
+
+Lay keys out so that one prefix holds exactly what one Connector should serve.
+
+A Connector of type `storage` reads the object whose key is the request path, preceded by the Connector's prefix when it has one. [The request path](/en/documentation/platform/object-storage/how-it-works/v6/#the-request-path) shows where that read sits in a request. When the layout matches, one Connector exposes one set of objects and nothing else. Otherwise the Connector exposes more than you intend, or one bucket needs several Connectors and rules.
+
+In this layout, the keys under `public/` hold what an [Application](/en/documentation/platform/applications/v6/) serves, and the keys under `internal/` hold what it must not serve:
+
+```text
+public/index.html
+public/assets/app.4f2a9c.js
+internal/reports/q3.csv
+```
+
+With its `prefix` set to `public`, a Connector reads `public/index.html` for a request to `/index.html`, and every key it reads begins with `public`. A Connector with no prefix reads a key by the request path alone, so every key of the bucket is within its reach. For the `prefix` setting, refer to [Connector settings](/en/documentation/platform/connectors/settings/v6/#storage).
+
+The tradeoff is that a layout is hard to change later. Moving objects to another prefix takes one rename for each object. Each rename is a copy and a removal that is not atomic, as [The object and its key](/en/documentation/platform/object-storage/how-it-works/v6/#the-object-and-its-key) explains.
+
+To check the layout, list the bucket with `prefix` set to `public/` and follow `continuation_token` to the end. The list holds exactly what the Connector should serve.
+
+---
+
+## Scope an S3 credential to the buckets and capabilities it needs
+
+Name the buckets in the `buckets` array, and grant only the capabilities that the client uses.
+
+A credential created without `buckets`, or with a singular `bucket` key, reaches every bucket in the account and reads `"buckets": []`. A credential cannot change after its creation: `PATCH` and `PUT` answer `405` `10007`, so a credential that is too broad is replaced by a new one.
+
+Each capability allows a set of S3 operations, and its name does not always tell which. `writeFiles` also allows `DeleteObject`, and `deleteFiles` alone allows no operation. `listAllBucketNames` lists every bucket name of the account, even when `buckets` names one bucket. [S3 compatibility](/en/documentation/platform/object-storage/s3-compatibility/v6/) lists what each capability allows.
+
+This request creates a credential that lists, reads, and writes the objects of one bucket:
+
+<Code client:visible lang="bash" code={`curl --request POST \\
+\x20 --url https://api.azion.com/v6/workspace/storage/credentials \\
+\x20 --header 'Accept: application/json' \\
+\x20 --header 'Authorization: Token [TOKEN VALUE]' \\
+\x20 --header 'Content-Type: application/json' \\
+\x20 --data '{
+\x20 "name": "ci-upload",
+\x20 "capabilities": [
+\x20   "listFiles",
+\x20   "readFiles",
+\x20   "writeFiles"
+\x20 ],
+\x20 "buckets": [
+\x20   "<your-bucket-name>"
+\x20 ],
+\x20 "expiration_date": "2027-01-31T23:59:59Z"
+}'`} />
+
+A `201` carries the credential under `data`, with its `access_key` and its `secret_key`, and no later response returns `secret_key`. Check `buckets` in that response: an empty list means that the credential reaches every bucket.
+
+Set `expiration_date` to the date when the client stops needing the credential. Azion keeps the clock time of that value and stores it with your account's UTC offset, whatever offset the value carries, as [S3 compatibility](/en/documentation/platform/object-storage/s3-compatibility/v6/) describes.
+
+The tradeoff is that an expiration cannot be extended, because the credential cannot change. A client that needs access past the date needs a new credential. To revoke a credential before its date, delete it: the S3 endpoint then refuses its key pair with `403` `InvalidAccessKeyId`.
+
+---
+
+## Serve objects to end users through an Application
+
+Serve a bucket through an Application rule that sets a Connector or invokes a [Function](/en/documentation/platform/functions/v6/), and keep your end users off the S3 endpoint.
+
+The [Terms of Service](/en/documentation/agreements/tos/) set an Application that uses Connectors as the way objects reach your end users. Direct access outside an Application is subject to rate limits. A pre-signed URL handed to a browser is such direct access, because the S3 endpoint answers it for anyone who holds the URL. Serving through an Application puts its rules in front of every request, as [Object delivery](/en/documentation/platform/object-storage/how-it-works/v6/#object-delivery) explains.
+
+The tradeoff is the setup. A rule has to set the Connector or invoke the Function, and the active Release has to carry a ready version of it. Keep the S3 endpoint for the tools that upload, list, and remove your objects. To follow a request from a Workload to the bucket, refer to [How Connectors works](/en/documentation/platform/connectors/how-it-works/v6/#request-path).
+
+---
+
+## Plan deletions around the grace period
+
+Treat a delete as staged, and do not build a flow that creates a bucket, empties it, and deletes it in one run.
+
+Deleting an object happens in two stages. The Azion API stops listing the key at once, and Azion deletes the object permanently after a 24-hour grace period, as [Deletion and the grace period](/en/documentation/platform/object-storage/how-it-works/v6/#deletion-and-the-grace-period) explains. Through the S3 protocol, an object deleted with `DeleteObject` stays readable by its `VersionId`, for a period you cannot set.
+
+A bucket delete is refused with `400` `17006` while the bucket holds objects, or when an object left it in the last 24 hours. So a `17006` on an empty bucket means that an object left it in that window. A bucket that never held an object is deleted at once.
+
+Because of that window, a teardown that empties a bucket and deletes it in the same run fails. Reuse one long-lived bucket instead of creating one for each run. The tradeoff of reuse is that the bucket's name stays taken, and a name is unique across every Azion account.
+
+A delete of a bucket that a Connector references is refused with `409` `17016`, so delete those Connectors before the bucket.
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="How Object Storage works" href="/en/documentation/platform/object-storage/how-it-works/v6/">The mechanisms behind each practice, from the object key to the grace period.</DocItem>
+  <DocItem title="Buckets and objects" href="/en/documentation/platform/object-storage/buckets-and-objects/v6/">Every field and operation these practices use, with the error each rejection returns.</DocItem>
+  <DocItem title="S3 compatibility" href="/en/documentation/platform/object-storage/s3-compatibility/v6/">The S3 endpoint, the fields of a credential, and the operations each capability allows.</DocItem>
+  <DocItem title="Object Storage limits" href="/en/documentation/platform/object-storage/limits/v6/">The bounds these practices work within, and what happens past each one.</DocItem>
+</ItemList>
+</FrameBox>

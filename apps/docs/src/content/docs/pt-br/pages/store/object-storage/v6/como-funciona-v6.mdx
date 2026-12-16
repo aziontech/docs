@@ -1,0 +1,157 @@
+---
+title: Como Object Storage funciona
+description: >-
+  Entenda como um objeto é armazenado e alcançado, o que o nível de acesso
+  decide, como as mudanças passam a valer sem Release e como funciona a exclusão.
+meta_tags: 'object storage, how it works, bucket, object key, prefix, rename, workloads access, connector, release, bucket state, grace period, s3, api v6'
+namespace: documentation_products_object_storage_how_it_works_v6
+versions: [v6]
+stage: preview
+counterpart:
+  v4: documentation_products_object_storage_how_it_works
+  v3: documentation_products_object_storage_how_it_works
+permalink: /documentacao/plataforma/object-storage/como-funciona/v6/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Um object store é um serviço de armazenamento que guarda cada arquivo como um objeto, sob uma chave que você escolhe. Uma gravação guarda o objeto inteiro, e uma leitura devolve o objeto todo ou um intervalo dos bytes dele. Uma chave pode parecer um caminho, mas o contêiner continua plano: uma pasta é só o começo comum de várias chaves.
+
+[Object Storage](/pt-br/documentacao/plataforma/object-storage/v6/) é um recurso da plataforma que armazena arquivos como objetos em buckets, que as suas [Applications](/pt-br/documentacao/plataforma/applications/v6/) podem servir aos seus usuários. Um bucket é o contêiner que guarda objetos diretamente, e buckets não são aninhados. Um objeto é um arquivo armazenado em um bucket, com a chave sob a qual é guardado e o content type com que é servido.
+
+Os campos, as operações e os limites deles estão em [Buckets e objetos](/pt-br/documentacao/plataforma/object-storage/buckets-e-objetos/v6/), e o protocolo S3 e as credenciais dele estão em [Compatibilidade com S3](/pt-br/documentacao/plataforma/object-storage/compatibilidade-s3/v6/). As seções abaixo cobrem o objeto e sua chave, o caminho da requisição, os níveis de acesso, as mudanças fora das Releases, a entrega de objetos e a exclusão.
+
+---
+
+## O objeto e sua chave
+
+Um upload nomeia o bucket e a chave, e o corpo da requisição leva o conteúdo. O objeto existe assim que essa requisição tem sucesso, então nenhuma etapa cria um objeto vazio antes. Uma gravação em uma chave que já guarda um objeto substitui esse objeto, e nenhuma requisição altera só uma parte de um objeto.
+
+A chave é o endereço inteiro de um objeto, e ela pode conter a barra (`/`). A API da Azion, Azion Console e o protocolo S3 leem um segmento inicial comum a várias chaves como um prefixo. Nas listagens deles, `src/assets/logo.svg` aparece sob `src/` e depois sob `src/assets/`. Um prefixo só existe pelas chaves que estão sob ele, como descreve [Chaves de objeto e prefixos](/pt-br/documentacao/plataforma/object-storage/buckets-e-objetos/v6/#chaves-de-objeto-e-prefixos).
+
+Em um contêiner plano, renomear um objeto o regrava. A API da Azion renomeia um objeto com um `PATCH` que leva o novo `object_key`. A Azion copia o objeto para essa chave e depois remove a chave antiga.
+
+A cópia e a remoção não são atômicas. Quando uma etapa falha depois da cópia, a API responde `503`. A Azion desfaz a cópia quando consegue, então as duas chaves podem continuar existindo. Uma chave nova que já está em uso é recusada com `409` `10074` `Conflict`, a menos que a requisição defina `overwrite` como `true`.
+
+Uma renomeação age sobre um objeto, então mover um prefixo exige uma renomeação para cada objeto sob ele. Por exemplo, mover `src/assets/` para `static/` exige um `PATCH` para cada chave sob `src/assets/`.
+
+Não é possível configurar o versionamento de objetos em um bucket. Então um objeto que precisa continuar recuperável depois de uma alteração vai para uma nova chave, como uma que leva um número de versão. Depois de uma substituição ou de uma exclusão, a versão anterior continua legível pelo protocolo S3, como explica [Exclusão e o período de carência](#exclusao-e-o-periodo-de-carencia).
+
+Um upload também define o content type guardado com o objeto, que um download devolve até o objeto ser gravado de novo. [Content type](/pt-br/documentacao/plataforma/object-storage/buckets-e-objetos/v6/#content-type) explica como a Azion o define, com ou sem um cabeçalho `Content-Type`.
+
+---
+
+## O caminho da requisição
+
+Dois caminhos levam aos mesmos objetos. No _caminho de gerenciamento_, você e as suas ferramentas criam, enviam e excluem objetos. O _caminho de entrega_ é como os seus usuários alcançam esses objetos por um [Workload](/pt-br/documentacao/fundamentos/modelo-de-deploy/#workloads-e-environments).
+
+Só o caminho de gerenciamento pede um token ou uma credencial. No caminho de entrega, os elementos que alcançam o bucket não levam nenhum dos dois. As configurações de um [Connector](/pt-br/documentacao/plataforma/connectors/v6/) do tipo `storage` são um bucket e um prefixo, e uma [Function](/pt-br/documentacao/plataforma/functions/v6/) nomeia só o bucket.
+
+O caminho de gerenciamento reúne Azion Console, a [API da Azion](/pt-br/documentacao/devtools/api/v6/) e o protocolo S3. Uma requisição à API da Azion leva um [personal token](/pt-br/documentacao/guias/plataforma/conta-e-billing/personal-tokens/), e o protocolo S3 assina cada requisição com uma credencial S3. A API da Azion e o endpoint S3 recusam com `401` uma requisição que não leva nenhum dos dois. Uma credencial S3 alcança só os buckets que ela nomeia, ou todos os buckets da conta quando não nomeia nenhum.
+
+O caminho de entrega vai de um Workload até o bucket. O diagrama acompanha uma requisição para `https://www.example.com/assets/logo.svg` no caminho de entrega, e uma requisição das suas próprias ferramentas no caminho de gerenciamento. As setas contínuas levam a requisição, e as setas pontilhadas levam a resposta. Cada rótulo começa com o número da etapa correspondente abaixo.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Cliente"])
+  Tools(["Suas ferramentas"])
+  WL["Workload"]
+  Dep["Deployment"]
+  Rel["Release: ACTIVE"]
+  App["Application: versão pronta"]
+  Conn["Connector: tipo storage"]
+  Fn["Function"]
+  Bucket[("Object Storage: bucket")]
+  Client -->|"1. requisição"| WL
+  WL -->|"1. binding do Environment"| Dep
+  Dep -->|"2. Release ativa"| Rel
+  Rel -->|"2. versões prontas"| App
+  App -->|"3. Set Connector"| Conn
+  Conn -->|"4. chave"| Bucket
+  Bucket -.->|"4. objeto"| Conn
+  Conn -.->|"4. resposta"| App
+  App -.->|"4. resposta"| Client
+  App -->|"5. Run Function"| Fn
+  Fn -->|"5. azion:storage"| Bucket
+  Bucket -.->|"5. objeto"| Fn
+  Fn -.->|"5. resposta"| Client
+  Tools -->|"6. token ou credencial"| Bucket
+  Bucket -.->|"6. resposta"| Tools
+```
+
+1. A requisição chega a um Workload por um dos domínios dele, aqui `www.example.com`. Um binding do Workload liga um [Environment](/pt-br/documentacao/fundamentos/modelo-de-deploy/#workloads-e-environments), como um chamado Production, ao [Deployment](/pt-br/documentacao/fundamentos/modelo-de-deploy/#deployments-e-releases) que serve a requisição.
+2. O Deployment serve a sua [Release](/pt-br/documentacao/fundamentos/releases/) ativa, que leva uma versão pronta de cada recurso, e essa versão da Application processa a requisição.
+3. Uma regra da Application corresponde à requisição e define um Connector do tipo `storage` com o behavior _Set Connector_.
+4. O Connector lê do bucket dele o objeto cuja chave é o caminho da requisição, precedido do prefixo do Connector quando ele tem um. Sem prefixo, essa chave é `assets/logo.svg`. O bucket responde ao Connector, a Application executa as suas regras da Response Phase sobre essa resposta, e o cliente recebe o resultado.
+5. No lugar de um Connector, uma regra com o behavior _Run Function_ invoca uma Function Instance, que permite à Application executar uma das suas Functions. Essa Function lê ou grava objetos pelo módulo `azion:storage` da [Storage runtime API](/pt-br/documentacao/devtools/runtime/api-reference/storage/), e a resposta da Function volta para o cliente.
+6. As suas ferramentas alcançam o mesmo bucket pelo caminho de gerenciamento, com um personal token ou uma credencial S3.
+
+O prefixo de um Connector deixa parte de cada chave fora da URL. Por exemplo, com o prefixo `images`, uma requisição para `/st/logo.txt` lê o objeto `images/st/logo.txt`.
+
+Criar um bucket não serve nenhum dos objetos dele. No caminho de entrega, uma regra precisa definir o Connector ou invocar a Function que alcança o bucket. A Release ativa também precisa levar uma versão pronta desse Connector ou dessa Function. Até lá, só o caminho de gerenciamento alcança os objetos.
+
+Uma Function coloca o seu código entre a requisição e o bucket. Use uma quando o seu código decide sobre uma requisição antes de ler um objeto, como em uma verificação de autenticação. Uma Function também serve quando o seu código grava no bucket o que uma requisição leva. Um Connector lê objetos sem nenhum código seu, e uma Function é um código que você escreve e mantém.
+
+---
+
+## Níveis de acesso
+
+`workloads_access` define o nível de acesso dos seus Workloads: se eles podem ler os objetos de um bucket, ler e gravá-los, ou nenhum dos dois. Azion Console chama os três níveis de _Read Only_, _Read & Write_ e _Restricted_.
+
+Na API, os três níveis são `read_only`, `read_write` e `restricted`. O nível é uma propriedade do bucket, não de uma requisição nem de um Connector. Então todo Workload que alcança o bucket encontra o mesmo nível. Para mais informações, consulte [Níveis de acesso](/pt-br/documentacao/plataforma/object-storage/buckets-e-objetos/v6/#niveis-de-acesso).
+
+O nível de acesso não restringe a API da Azion nem o protocolo S3. Um personal token grava em um bucket `read_only` ou `restricted`, e uma credencial S3 com a capability `writeFiles` grava em um bucket `read_only`. Por exemplo, um pipeline de deploy pode fazer upload para um bucket `read_only` cujos objetos os seus Workloads só podem ler.
+
+A escolha de um nível nem sempre pode ser desfeita. Um bucket `restricted` pode passar a `read_only` ou `read_write`, mas um bucket que está aberto aos seus Workloads não volta a `restricted` (`10110`). Um Connector do tipo `storage` recusa um bucket `restricted` com `28007`, então um bucket que continua `restricted` fica fora do alcance de todo Connector. Mantenha `restricted` desde a criação um bucket cujos objetos os seus Workloads nunca devem ler.
+
+---
+
+## Mudanças fora das Releases
+
+Um bucket e um objeto não têm versões: uma mudança em um bucket ou em um objeto passa a valer sem build e sem Release. A Application, o Connector e a Function do caminho de entrega funcionam de outro jeito. Uma mudança em um deles espera em uma versão desse recurso até que um build marque a versão como pronta. Ela passa a valer quando uma Release que leva essa versão é ativada, como descreve o [Modelo de deploy](/pt-br/documentacao/fundamentos/modelo-de-deploy/).
+
+Um upload, uma substituição, uma renomeação e uma exclusão passam a valer desse jeito. Por exemplo, quando um Connector da Release ativa lê um bucket, um objeto que você envia para esse bucket não precisa de uma nova Release. [Versões](/pt-br/documentacao/fundamentos/modelo-de-deploy/#versoes) lista os outros recursos que não têm versões.
+
+O tradeoff é que os seus objetos ficam fora de toda Release. Um rollback ativa uma Release anterior com as versões que ela servia antes, e os objetos continuam como estão. Dois Environments cujos Connectors leem o mesmo bucket também leem os mesmos objetos. Então um conteúdo que você testa em um Environment antes do outro vai para um bucket próprio ou para um prefixo próprio.
+
+Um bucket também informa no campo `state` se a Azion já aplica a configuração do bucket. O campo mostra `queued`, `building`, `ready`, `deleting`, `deleted` ou `error`. Um bucket criado como `read_only` ou `read_write` devolve `queued` e depois mostra `ready`, e um bucket criado como `restricted` traz `null`. Um upload pela API da Azion pode vir logo depois da criação, enquanto `state` ainda mostra `queued`.
+
+---
+
+## Entrega de objetos
+
+Os [Termos de Serviço](/pt-br/documentacao/contratos/tds/) definem como os objetos chegam aos seus usuários finais: por uma Application que usa Connectors. O acesso direto aos objetos, fora de uma Application, está sujeito a rate limits. Uma Application e o Connector dela também podem gerar cobrança pelas métricas deles.
+
+Uma URL pré-assinada leva uma assinatura S3, então o endpoint S3 a responde para qualquer pessoa que tenha a URL. Essa requisição não passa por nenhuma Application, então é um acesso direto.
+
+Servir os objetos por uma Application coloca as regras dela na frente de toda requisição. As regras da Request Phase decidem quais requisições chegam ao Connector, e as regras da Response Phase são executadas sobre o que o bucket devolve. Por exemplo, uma regra pode enviar `/assets/` a um Connector do tipo `storage`. Outra regra então envia todos os outros caminhos à sua origem por um Connector do tipo `http`.
+
+O tradeoff é a configuração. Uma URL pré-assinada só precisa de uma credencial S3 para ser assinada. O caminho de entrega precisa de uma regra, de um Connector ou de uma Function e de uma Release ativa com as versões prontas deles. Em troca, as suas regras valem para toda requisição.
+
+---
+
+## Exclusão e o período de carência
+
+Excluir um objeto acontece em duas etapas. A API da Azion responde `204`, sem corpo, e deixa de listar a chave na hora, e um download dessa chave passa a responder `404` `17013`. O objeto em si é excluído permanentemente depois de um período de carência de 24 horas.
+
+Um objeto excluído pela API da Azion ou com o `DeleteObject` do S3 deixa um marcador de exclusão. Um objeto substituído por qualquer um dos dois mantém a versão anterior. Nos dois casos, a versão anterior continua legível pelo protocolo S3 pelo `VersionId`. `ListObjectVersions` lista essas versões e os marcadores de exclusão. Não é possível definir por quanto tempo uma versão anterior continua legível, e [Compatibilidade com S3](/pt-br/documentacao/plataforma/object-storage/compatibilidade-s3/v6/) lista as operações que o endpoint S3 responde.
+
+Um bucket segue a mesma janela de 24 horas. Uma exclusão é recusada com `400` `17006` enquanto o bucket guarda objetos, ou quando um objeto saiu dele nas últimas 24 horas. Então você não consegue excluir um bucket nas 24 horas depois de remover o último objeto dele. Um bucket que nunca guardou um objeto é excluído na hora, com `204`.
+
+Um bucket que um Connector referencia não pode ser excluído: o `DELETE` responde `409` `17016`, como lista [Erros](/pt-br/documentacao/plataforma/object-storage/buckets-e-objetos/v6/#erros).
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Buckets e objetos" href="/pt-br/documentacao/plataforma/object-storage/buckets-e-objetos/v6/">Os campos, as operações e os erros por trás de cada mecanismo desta página.</DocItem>
+  <DocItem title="Configurações de Connector" href="/pt-br/documentacao/plataforma/connectors/configuracoes/v6/#storage">O bucket e o prefixo de um Connector do tipo storage, que serve os objetos de um bucket.</DocItem>
+  <DocItem title="Boas práticas" href="/pt-br/documentacao/plataforma/object-storage/boas-praticas/v6/">O que escolher para chaves, níveis de acesso e entrega, e o tradeoff de cada escolha.</DocItem>
+  <DocItem title="Limites do Object Storage" href="/pt-br/documentacao/plataforma/object-storage/limites/v6/">Os limites dentro dos quais esses mecanismos funcionam e o que acontece depois de cada um.</DocItem>
+</ItemList>
+</FrameBox>
