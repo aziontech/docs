@@ -1,0 +1,345 @@
+---
+title: Build a chat room with Durable Objects
+description: >-
+  Build a chat room in a Function: one Durable Object for each room holds the
+  WebSocket connections and stores the messages in its SQL storage.
+meta_tags: 'durable objects, chat room, tutorial, websocket, hibernation, attachment, sql storage, rpc, binding, acceptWebSocket, azion:durable_objects'
+namespace: docs_guides_build_a_chat_room_with_durable_objects
+permalink: /documentation/guides/application-development/functions-and-runtime/build-a-chat-room-with-durable-objects/
+---
+
+import DocCardGroup from '@aziontech/webkit/doc-card-group'
+import DocCard from '@aziontech/webkit/doc-card'
+import DocSteps from '@aziontech/webkit/doc-steps'
+import DocStep from '@aziontech/webkit/doc-step'
+
+In this tutorial, you will build a chat room that runs in a [Function](/en/documentation/platform/functions/) and keeps each room in one object of [Durable Objects](/en/documentation/platform/durable-objects/). You will write the page that people open, the handler that sends each room to its object, and the class of the object. Then you will deploy the Function and chat from three browser windows.
+
+The finished chat room does three things:
+
+- It sends each message to everyone in the room.
+- It sends the last 20 messages to a person who joins later.
+- It tells the others when someone leaves the room.
+
+This tutorial uses the terms binding, namespace, stub, instance, and event. For their definitions, refer to [Glossary](/en/documentation/platform/durable-objects/glossary/).
+
+---
+
+## Prerequisites
+
+- An Azion account.
+- A personal token and the `curl` command-line tool. You need both for the requests of [Durable Objects quickstart](/en/documentation/platform/durable-objects/quickstart/), which you follow to deploy the chat room.
+- A web browser.
+
+---
+
+## 1. Write the page of the chat room
+
+The Function serves one HTML page at the path `/`. The page reads the room and the user from the query string of its URL. It opens a WebSocket connection to `/rooms/<room>?user=<user>` and adds each message that it receives to a list.
+
+Create a file named `chat.js` with the import of the `azion:durable_objects` module and the page:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+const PAGE = `<!doctype html>
+<title>Chat room</title>
+<h1 id="room"></h1>
+<ul id="log"></ul>
+<form id="form"><input id="text" autocomplete="off" autofocus /><button>Send</button></form>
+<script>
+  const params = new URLSearchParams(location.search);
+  const room = params.get("room") || "lobby";
+  const user = params.get("user") || "guest";
+  document.querySelector("#room").textContent = "Room " + room + ", user " + user;
+  const socket = new WebSocket(
+    "wss://" + location.host + "/rooms/" + encodeURIComponent(room) + "?user=" + encodeURIComponent(user),
+  );
+  socket.addEventListener("message", (event) => {
+    const item = document.createElement("li");
+    const message = JSON.parse(event.data);
+    item.textContent = message.user + ": " + message.text;
+    document.querySelector("#log").append(item);
+  });
+  document.querySelector("#form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const input = document.querySelector("#text");
+    socket.send(input.value);
+    input.value = "";
+  });
+</script>`;
+```
+
+The `PAGE` constant holds the page as a string. The form of the page sends its text on the socket, and the list shows each message as `<user>: <text>`. Without the `room` and `user` parameters, the page uses the room `lobby` and the user `guest`.
+
+`chat.js` holds the import that the class of the room needs, and the page.
+
+---
+
+## 2. Send each room to its object
+
+The handler of the Function answers each request by its path:
+
+| Request | Answer |
+| --- | --- |
+| `/` | The page |
+| `/rooms/<name>` with the `Upgrade: websocket` header | The response of the object to `stub.fetch(request)` |
+| `/rooms/<name>` without that header | The stored messages of the room, as JSON |
+| Any other path | The status `404` and the body `Not found` |
+
+`env.CHAT_ROOMS` is the namespace that the binding gives, and `getByName(name)` returns the stub of the object with that name. Every request for one room name reaches the same object, so everyone in a room talks to the same object. For more information, refer to [Address a Durable Object by name or ID](/en/documentation/guides/application-development/functions-and-runtime/address-a-durable-object-by-name-or-id/).
+
+The handler calls the object in two ways. It sends a WebSocket upgrade request to the object with `stub.fetch(request)`. For the stored messages, it calls the `history()` method of the class on the stub, which is an RPC call. For more information, refer to [Call a Durable Object with RPC or fetch](/en/documentation/guides/application-development/functions-and-runtime/call-a-durable-object-with-rpc-or-fetch/).
+
+Add the handler to `chat.js`, after the page:
+
+```javascript
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/") {
+      return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    if (!url.pathname.startsWith("/rooms/")) {
+      return new Response("Not found", { status: 404 });
+    }
+    const name = decodeURIComponent(url.pathname.slice("/rooms/".length));
+    const stub = env.CHAT_ROOMS.getByName(name);
+    if (request.headers.get("Upgrade") === "websocket") {
+      return stub.fetch(request);
+    }
+    return Response.json(await stub.history());
+  },
+};
+```
+
+`chat.js` exports the handler of the Function. The handler reads `env.CHAT_ROOMS`, so the Function needs a binding with that key for a class named `ChatRoom`.
+
+---
+
+## 3. Write the class of the room
+
+`ChatRoom` is the class of the object. One object holds the open sockets of one room and stores the messages of that room.
+
+The class accepts each socket with `this.ctx.acceptWebSocket(server)`, so the socket stays open while Azion discards the idle instance. After 60 seconds with no events, Azion can discard the instance of an object. The next event creates a new instance and runs the constructor again. Fields in memory are lost, and stored data is kept.
+
+Because of that, the class keeps no data in its fields. The user name of each socket is in the attachment of the socket: a value that the object stores with one socket. The messages are in the SQL storage of the object. For more information, refer to [Instance lifetime](/en/documentation/devtools/runtime/api-reference/durable-objects/#instance-lifetime).
+
+Add the class to `chat.js`, after the handler:
+
+```javascript
+export class ChatRoom extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, user TEXT, text TEXT, sent_at INTEGER)",
+    );
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  history() {
+    return this.ctx.storage.sql
+      .exec("SELECT user, text, sent_at FROM messages ORDER BY id DESC LIMIT 20")
+      .toArray()
+      .reverse();
+  }
+
+  async fetch(request) {
+    const user = new URL(request.url).searchParams.get("user") || "guest";
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ user });
+    for (const message of this.history()) {
+      server.send(JSON.stringify(message));
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, text) {
+    if (typeof text !== "string") {
+      return;
+    }
+    const { user } = ws.deserializeAttachment();
+    const message = { user, text, sent_at: Date.now() };
+    this.ctx.storage.sql.exec(
+      "INSERT INTO messages (user, text, sent_at) VALUES (?, ?, ?)",
+      message.user,
+      message.text,
+      message.sent_at,
+    );
+    for (const socket of this.ctx.getWebSockets()) {
+      socket.send(JSON.stringify(message));
+    }
+  }
+
+  async webSocketClose(ws, code, reason, wasClean) {
+    const { user } = ws.deserializeAttachment();
+    for (const socket of this.ctx.getWebSockets()) {
+      if (socket !== ws) {
+        socket.send(JSON.stringify({ user: "room", text: `${user} left`, sent_at: Date.now() }));
+      }
+    }
+  }
+}
+```
+
+Each member of the class has one job:
+
+- `constructor(ctx, env)` creates the `messages` table when the table does not exist. It also sets an auto-response: Azion answers the text message `ping` with `pong`, without a call to the object.
+- `history()` reads the last 20 messages from the table and returns them with the oldest message first.
+- `fetch(request)` accepts the socket and stores the user name in its attachment. Then it sends the stored messages to the socket and returns the `101` response.
+- `webSocketMessage(ws, text)` runs for each message of a socket. It ignores a message that is not text. It reads the user name from the attachment and stores the message with `sql.exec()`. Then it sends the message to every socket that `getWebSockets()` returns.
+- `webSocketClose(ws, code, reason, wasClean)` runs when a socket closes. It sends the message `<user> left`, with the user `room`, to the other sockets. It does not store that message.
+
+`chat.js` is complete. It holds the page, the handler, and the `ChatRoom` class.
+
+---
+
+## 4. Deploy the chat room
+
+You deploy the chat room with the stages of [Durable Objects quickstart](/en/documentation/platform/durable-objects/quickstart/), with three changes: the binding, the code of the Function, and the names of the Application and the Workload. The quickstart creates a binding, a Function, an Application that runs the Function, and a Workload with its Deployment.
+
+The request that creates the Function carries the code as a JSON string. Save the following as `function.json`. Its `code` field holds the content of `chat.js`:
+
+```json
+{
+  "name": "chat-room",
+  "code": "import { DurableObject } from \"azion:durable_objects\";\n\nconst PAGE = `<!doctype html>\n<title>Chat room</title>\n<h1 id=\"room\"></h1>\n<ul id=\"log\"></ul>\n<form id=\"form\"><input id=\"text\" autocomplete=\"off\" autofocus /><button>Send</button></form>\n<script>\n  const params = new URLSearchParams(location.search);\n  const room = params.get(\"room\") || \"lobby\";\n  const user = params.get(\"user\") || \"guest\";\n  document.querySelector(\"#room\").textContent = \"Room \" + room + \", user \" + user;\n  const socket = new WebSocket(\n    \"wss://\" + location.host + \"/rooms/\" + encodeURIComponent(room) + \"?user=\" + encodeURIComponent(user),\n  );\n  socket.addEventListener(\"message\", (event) => {\n    const item = document.createElement(\"li\");\n    const message = JSON.parse(event.data);\n    item.textContent = message.user + \": \" + message.text;\n    document.querySelector(\"#log\").append(item);\n  });\n  document.querySelector(\"#form\").addEventListener(\"submit\", (event) => {\n    event.preventDefault();\n    const input = document.querySelector(\"#text\");\n    socket.send(input.value);\n    input.value = \"\";\n  });\n</script>`;\n\nexport default {\n  async fetch(request, env) {\n    const url = new URL(request.url);\n    if (url.pathname === \"/\") {\n      return new Response(PAGE, { headers: { \"content-type\": \"text/html; charset=utf-8\" } });\n    }\n    if (!url.pathname.startsWith(\"/rooms/\")) {\n      return new Response(\"Not found\", { status: 404 });\n    }\n    const name = decodeURIComponent(url.pathname.slice(\"/rooms/\".length));\n    const stub = env.CHAT_ROOMS.getByName(name);\n    if (request.headers.get(\"Upgrade\") === \"websocket\") {\n      return stub.fetch(request);\n    }\n    return Response.json(await stub.history());\n  },\n};\n\nexport class ChatRoom extends DurableObject {\n  constructor(ctx, env) {\n    super(ctx, env);\n    ctx.storage.sql.exec(\n      \"CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, user TEXT, text TEXT, sent_at INTEGER)\",\n    );\n    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(\"ping\", \"pong\"));\n  }\n\n  history() {\n    return this.ctx.storage.sql\n      .exec(\"SELECT user, text, sent_at FROM messages ORDER BY id DESC LIMIT 20\")\n      .toArray()\n      .reverse();\n  }\n\n  async fetch(request) {\n    const user = new URL(request.url).searchParams.get(\"user\") || \"guest\";\n    const [client, server] = Object.values(new WebSocketPair());\n    this.ctx.acceptWebSocket(server);\n    server.serializeAttachment({ user });\n    for (const message of this.history()) {\n      server.send(JSON.stringify(message));\n    }\n    return new Response(null, { status: 101, webSocket: client });\n  }\n\n  async webSocketMessage(ws, text) {\n    if (typeof text !== \"string\") {\n      return;\n    }\n    const { user } = ws.deserializeAttachment();\n    const message = { user, text, sent_at: Date.now() };\n    this.ctx.storage.sql.exec(\n      \"INSERT INTO messages (user, text, sent_at) VALUES (?, ?, ?)\",\n      message.user,\n      message.text,\n      message.sent_at,\n    );\n    for (const socket of this.ctx.getWebSockets()) {\n      socket.send(JSON.stringify(message));\n    }\n  }\n\n  async webSocketClose(ws, code, reason, wasClean) {\n    const { user } = ws.deserializeAttachment();\n    for (const socket of this.ctx.getWebSockets()) {\n      if (socket !== ws) {\n        socket.send(JSON.stringify({ user: \"room\", text: `${user} left`, sent_at: Date.now() }));\n      }\n    }\n  }\n}\n",
+  "execution_environment": "application"
+}
+```
+
+To deploy the chat room, follow these stages of the quickstart in order:
+
+1. In the stage [Create the binding](/en/documentation/platform/durable-objects/quickstart/#create-the-binding), send `CHAT_ROOMS` as the `key` and `durable-object:ChatRoom` as the `value`.
+2. In the stage [Create the Function](/en/documentation/platform/durable-objects/quickstart/#create-the-function), use the `function.json` file of this tutorial.
+3. In the stage [Run the Function on an Application](/en/documentation/platform/durable-objects/quickstart/#run-the-function-on-an-application), send `chat-app` as the `name` of the Application.
+4. In the stage [Create the Workload and its Deployment](/en/documentation/platform/durable-objects/quickstart/#create-the-workload-and-its-deployment), send `chat-workload` as the `name` of the Workload, and record its `workload_domain` value.
+
+Do not follow the stage Call the counter, which is the last stage of the quickstart.
+
+The names of an Application and of a Workload are unique in the account. The API answers `400` with `The name is already in use.` for an Application, or `The workload name is already in use.` for a Workload, when the account holds one with that name. A key is unique too: when the account holds a variable with the key `CHAT_ROOMS`, the API answers `400` with `This key is already in use by another variable.`, and you use that variable if its value is `durable-object:ChatRoom`.
+
+Each response carries the values that you sent: `CHAT_ROOMS` and `durable-object:ChatRoom` for the binding, `chat-room` for the Function, `chat-app` for the Application, and `chat-workload` for the Workload. The Deployment sets your Application on the Workload, so requests to the workload domain run the chat room.
+
+---
+
+## 5. Try the chat room
+
+The Workload answers on its workload domain, over HTTPS. After the first Deployment of a Workload, the domain answers `404` with the page `There's nothing here yet` for several minutes. If you get that page, wait and open the URL again.
+
+To try the chat room, replace `<your-workload-domain>` in each URL with the `workload_domain` value that you recorded:
+
+<DocSteps>
+  <DocStep title="Open the room as ana">
+
+  Open this URL in a browser window:
+
+  ```text
+  https://<your-workload-domain>/?room=lobby&user=ana
+  ```
+
+  The page shows the heading `Room lobby, user ana`, a text field, and the **Send** button.
+
+  </DocStep>
+  <DocStep title="Open the room as bo">
+
+  Open the same URL with `user=bo` in a second browser window:
+
+  ```text
+  https://<your-workload-domain>/?room=lobby&user=bo
+  ```
+
+  The page shows the heading `Room lobby, user bo`.
+
+  </DocStep>
+  <DocStep title="Send a message as ana">
+
+  In the window of `ana`, enter `hello` in the text field and select **Send**. Both windows show the message:
+
+  ```text
+  ana: hello
+  ```
+
+  </DocStep>
+  <DocStep title="Send a message as bo">
+
+  In the window of `bo`, enter `hi ana` in the text field and select **Send**. Both windows show the second message after the first:
+
+  ```text
+  ana: hello
+  bo: hi ana
+  ```
+
+  </DocStep>
+  <DocStep title="Close the window of bo">
+
+  The room tells `ana` that `bo` left. The window of `ana` shows a third line:
+
+  ```text
+  room: bo left
+  ```
+
+  </DocStep>
+  <DocStep title="Open the room as cy">
+
+  Open the URL with `user=cy` in a third browser window:
+
+  ```text
+  https://<your-workload-domain>/?room=lobby&user=cy
+  ```
+
+  The room sends the stored messages to the socket of `cy`, so the window shows the two earlier messages:
+
+  ```text
+  ana: hello
+  bo: hi ana
+  ```
+
+  The line `room: bo left` is not in the list, because the room does not store it.
+
+  </DocStep>
+  <DocStep title="Read the stored messages">
+
+  Send a request without the `Upgrade: websocket` header to the path of the room:
+
+  ```bash
+  curl 'https://<your-workload-domain>/rooms/lobby'
+  ```
+
+  The handler calls `history()` on the object of the room `lobby`. The response carries the stored messages as a JSON array:
+
+  ```json
+  [
+    {
+      "user": "ana",
+      "text": "hello",
+      "sent_at": 1797518233000
+    },
+    {
+      "user": "bo",
+      "text": "hi ana",
+      "sent_at": 1797518234000
+    }
+  ]
+  ```
+
+  `sent_at` is the time of the message, as a Unix timestamp in milliseconds. Your values differ.
+
+  </DocStep>
+</DocSteps>
+
+The chat room runs. One object holds the sockets of the room `lobby` and stores its messages. Every person who opens that room reaches that object.
+
+---
+
+## Next steps
+
+<DocCardGroup cols={2}>
+  <DocCard title="Run a WebSocket server in a Durable Object" href="/en/documentation/guides/application-development/functions-and-runtime/run-a-websocket-server-in-a-durable-object/" label="Choose between event listeners and hibernation, group sockets with tags, and close a socket with a valid code." />
+  <DocCard title="Address a Durable Object by name or ID" href="/en/documentation/guides/application-development/functions-and-runtime/address-a-durable-object-by-name-or-id/" label="Choose which object a request reaches, by a name, as the rooms do, or by a unique ID." />
+  <DocCard title="Call a Durable Object with RPC or fetch" href="/en/documentation/guides/application-development/functions-and-runtime/call-a-durable-object-with-rpc-or-fetch/" label="Call the methods of an object, as the handler calls history(), or send it a request." />
+  <DocCard title="Durable Objects API" href="/en/documentation/devtools/runtime/api-reference/durable-objects/" label="Every class, method, and option that your code uses in Azion Runtime, with the SQL methods of the storage." />
+  <DocCard title="Durable Objects limits" href="/en/documentation/platform/durable-objects/limits/" label="The limits on names, stored values, SQL statements, and WebSocket data." />
+  <DocCard title="Troubleshoot Durable Objects" href="/en/documentation/platform/durable-objects/troubleshooting/" label="Find the cause of an error message that your code or a client receives." />
+</DocCardGroup>

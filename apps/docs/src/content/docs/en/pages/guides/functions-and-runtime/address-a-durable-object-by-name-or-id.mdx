@@ -1,0 +1,123 @@
+---
+title: Address a Durable Object by name or ID
+description: >-
+  Get a stub for a Durable Object in a Function, by a name that always gives
+  the same object or by a unique ID that a client cannot derive.
+meta_tags: 'durable objects, durable object id, getByName, idFromName, newUniqueId, idFromString, namespace, stub, unique id, functions, azion runtime'
+namespace: docs_guides_address_a_durable_object_by_name_or_id
+permalink: /documentation/guides/application-development/functions-and-runtime/address-a-durable-object-by-name-or-id/
+---
+
+import DocCardGroup from '@aziontech/webkit/doc-card-group'
+import DocCard from '@aziontech/webkit/doc-card'
+
+You address a [Durable Object](/en/documentation/platform/durable-objects/) from a [Function](/en/documentation/platform/functions/) by a name or by a unique ID, and get a [stub](/en/documentation/devtools/runtime/api-reference/durable-objects/#stub) for it. A stub is the value that sends calls to one object. To call the object through the stub, refer to [Call a Durable Object with RPC or fetch](/en/documentation/guides/application-development/functions-and-runtime/call-a-durable-object-with-rpc-or-fetch/).
+
+Choose between the two ways by how the Function finds the object:
+
+- **A name gives the same object every time.** The Function needs only the name to reach the object.
+- **A unique ID is random.** A client cannot derive it from a name, so the Function gives the client the text of the ID.
+
+---
+
+## Prerequisites
+
+A Function that exports a Durable Object class, and a binding for that class. To create the binding, refer to [Bind a Durable Object class to a Function](/en/documentation/guides/application-development/functions-and-runtime/bind-a-durable-object-class-to-a-function/).
+
+The examples use a class named `Room` and a binding with the key `ROOMS` and the value `durable-object:Room`. In the Function, `env.ROOMS` is then the [namespace](/en/documentation/devtools/runtime/api-reference/durable-objects/#namespace) of the class: the value that the binding gives in `env`. Replace both names with your own.
+
+---
+
+## Address an object by name
+
+`getByName()` is the namespace method that returns a stub for the object with a name. The same name gives the same [ID](/en/documentation/devtools/runtime/api-reference/durable-objects/#id) in the same namespace, so every call with that name reaches the same object.
+
+To get a stub for a name, call `env.ROOMS.getByName(name)` in the Function, with the name as a string. Here, `ROOMS` is the key of a binding with the value `durable-object:Room`. The call returns the same stub as `env.ROOMS.get(env.ROOMS.idFromName(name))`.
+
+In the object, `ctx.id.name` holds the name.
+
+Two rules apply to a name:
+
+- **The name belongs to one namespace.** The same name in another namespace gives another ID.
+- **Keep the name at most 1024 UTF-8 bytes if the object reads `ctx.id.name`.** A longer name still reaches the object, and `ctx.id.name` is `undefined` in that object. For more information, refer to [Durable Objects limits](/en/documentation/platform/durable-objects/limits/).
+
+---
+
+## Address an object by unique ID
+
+`newUniqueId()` is the namespace method that creates a random ID. The Function gives the text of the ID to the client, and rebuilds the ID from that text on a later request.
+
+The steps use a binding with the key `ROOMS` and the value `durable-object:Room`. To create a unique ID and reach its object later:
+
+1. Call `env.ROOMS.newUniqueId()` to create the ID.
+2. Call `id.toString()` on the ID, and return the string to the client. The string has 64 hex digits.
+3. On a later request, call `env.ROOMS.idFromString(hex)` with that string to rebuild the ID.
+4. Call `env.ROOMS.get(id)` with the rebuilt ID to get the stub.
+
+The stub sends calls to the same object on every request that carries the string. In an object reached by unique ID, `ctx.id.name` is `undefined`.
+
+`idFromString()` throws a `TypeError` in two cases, so catch the error when the string comes from a client:
+
+- **The string is not 64 hex digits.** The message is `Invalid Durable Object ID: must be 64 hex digits`.
+- **The ID belongs to another namespace.** The message is `Durable Object ID is not valid for this namespace`.
+
+A jurisdiction is not available for an ID: `newUniqueId({ jurisdiction })` throws `Error: Jurisdiction restrictions are not implemented`. The `locationHint` option of `get()` has no effect, and the call works. To check the other names that the API does not have, refer to [Names that are not available](/en/documentation/devtools/runtime/api-reference/durable-objects/#names-that-are-not-available).
+
+---
+
+## Accept a name or an ID in one Function
+
+One Function can address the objects of a class both ways. It reads one string from the request and decides by its shape. A string of 64 lowercase hex digits is an ID, and any other string is a name.
+
+This Function needs a binding with the key `ROOMS` and the value `durable-object:Room`. It creates a room with a unique ID on `POST /rooms`, and reaches a room by name or by ID on `/rooms/<name-or-id>`:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/rooms") {
+      const id = env.ROOMS.newUniqueId();
+      return new Response(id.toString());
+    }
+
+    const name = url.pathname.slice("/rooms/".length);
+    let id;
+    try {
+      id = /^[0-9a-f]{64}$/.test(name)
+        ? env.ROOMS.idFromString(name)
+        : env.ROOMS.idFromName(name);
+    } catch {
+      return new Response("Unknown room", { status: 404 });
+    }
+    const stub = env.ROOMS.get(id);
+    return new Response(await stub.describe());
+  },
+};
+
+export class Room extends DurableObject {
+  async describe() {
+    const id = this.ctx.id;
+    return id.name ?? `unnamed room ${id.toString()}`;
+  }
+}
+```
+
+The `describe()` method of the class returns `ctx.id.name`, or the text `unnamed room` and the ID when the name is `undefined`. With this Function deployed, each request gets one of these responses:
+
+- **`POST /rooms`.** The body holds the 64 hex digits of a new unique ID.
+- **`/rooms/lobby`.** The body is `lobby`, because `ctx.id.name` holds the name.
+- **`/rooms/` and the 64 hex digits of a unique ID.** The body is `unnamed room` and the same digits.
+- **`/rooms/` and 64 hex digits that are not an ID of this namespace.** The status is `404`, and the body is `Unknown room`.
+
+The `404` response comes from `idFromString()`, which throws `TypeError: Durable Object ID is not valid for this namespace`. The Function catches the error and answers the client.
+
+---
+
+## Next steps
+
+<DocCardGroup cols={2}>
+  <DocCard title="Call a Durable Object with RPC or fetch" href="/en/documentation/guides/application-development/functions-and-runtime/call-a-durable-object-with-rpc-or-fetch/" label="Call the methods of the object through the stub, or send it an HTTP request." />
+  <DocCard title="Durable Objects API" href="/en/documentation/devtools/runtime/api-reference/durable-objects/" label="Every method of a namespace, an ID, and a stub, with what each one returns and throws." />
+</DocCardGroup>

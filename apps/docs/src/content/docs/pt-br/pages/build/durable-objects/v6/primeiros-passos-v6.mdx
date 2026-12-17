@@ -1,0 +1,841 @@
+---
+title: Primeiros passos com Durable Objects
+description: >-
+  Crie um contador que mantém uma contagem por nome: crie o binding, a
+  Function e a Application, faça o deploy deles em uma Release e chame o Workload.
+meta_tags: 'durable objects, quickstart, first steps, counter, binding, environment variable, function, function instance, version, release, deployment, environment, workload, api v6'
+namespace: documentation_products_durable_objects_quickstart_v6
+versions: [v6]
+counterpart:
+  v4: documentation_products_durable_objects_quickstart
+permalink: /documentacao/plataforma/durable-objects/primeiros-passos/v6/
+---
+
+import DocCardGroup from '@aziontech/webkit/doc-card-group'
+import DocCard from '@aziontech/webkit/doc-card'
+import DocSteps from '@aziontech/webkit/doc-steps'
+import DocStep from '@aziontech/webkit/doc-step'
+
+Este guia orienta você a criar a sua primeira aplicação com [Durable Objects](/pt-br/documentacao/plataforma/durable-objects/): um contador que mantém uma contagem por nome. Cada passo é uma requisição à [Azion API](/pt-br/documentacao/devtools/api/v6/). Ao final, você terá:
+
+- Um binding pelo qual o seu código alcança a classe `Counter`.
+- Uma Function que guarda o código do contador, em uma versão pronta.
+- Uma Application cuja versão pronta guarda uma Function Instance e uma regra de requisição.
+- Um Deployment cuja Release leva as duas versões e está em vigor.
+- Um Workload cujo domínio responde com a contagem de cada nome.
+
+Você cria estas entidades em ordem, e cada uma se conecta às anteriores:
+
+1. O **binding** é uma [variável de ambiente](/pt-br/documentacao/plataforma/functions/environment-variables/v6/) da conta, com a chave `COUNTERS` e o valor `durable-object:Counter`. O código lê a chave como `env.COUNTERS`, e o valor guarda o nome da classe que a Function exporta.
+2. A [Function](/pt-br/documentacao/plataforma/functions/v6/) guarda o código: o handler que responde a cada requisição e a classe `Counter`. O código fica em uma [versão](/pt-br/documentacao/fundamentos/versoes/). Uma versão começa como um draft que você pode mudar. Um build transforma o draft em uma versão pronta, e uma versão pronta é definitiva.
+3. A [Application](/pt-br/documentacao/plataforma/applications/v6/) guarda uma [Function Instance](/pt-br/documentacao/plataforma/applications/functions-instances/v6/) e uma regra de requisição, as duas em uma versão da Application. A Function Instance instancia a Function na Application, e a regra de requisição executa a instância. Um build também transforma essa versão em uma versão pronta.
+4. O [Deployment](/pt-br/documentacao/fundamentos/deployments/) guarda Releases. Uma [Release](/pt-br/documentacao/fundamentos/releases/) leva as versões prontas da Application e da Function, e ela entra em vigor quando você a ativa.
+5. O [Workload](/pt-br/documentacao/plataforma/workloads/v6/) tem o domínio que recebe as requisições. O **binding do Workload** liga um [Environment](/pt-br/documentacao/fundamentos/modelo-de-deploy/), aqui Production, ao Deployment.
+
+Este guia usa a palavra binding para duas coisas. A palavra sozinha sempre significa a variável de ambiente da classe `Counter`. O par de um Environment e um Deployment em um Workload é sempre escrito como binding do Workload.
+
+---
+
+## Pré-requisitos
+
+- Uma conta Azion.
+- Um personal token. Cada requisição envia o token no header `Authorization`. Em todo comando que contém `[TOKEN VALUE]`, troque-o pelo seu personal token. Para mais informações, consulte [Autenticação](/pt-br/documentacao/devtools/api/v6/#autenticacao).
+- A ferramenta de linha de comando `curl`. Um comando imprime só o corpo da resposta. Para ver o código de status que um passo cita, adicione `--include` ao comando.
+
+---
+
+## Crie o binding
+
+Um binding é uma variável de ambiente da conta cujo valor é `durable-object:<ClassName>`. A chave deve estar em maiúsculas, e o prefixo `durable-object:` diferencia maiúsculas de minúsculas.
+
+Para criar o binding, envie uma requisição `POST` para `/v6/variables`:
+
+<DocSteps>
+  <DocStep title="Envie a requisição de criação">
+
+  Envie a requisição `POST`:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/variables \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "key": "COUNTERS",
+    "value": "durable-object:Counter",
+    "secret": false
+  }'
+  ```
+
+  </DocStep>
+  <DocStep title="Leia a resposta">
+
+  Uma resposta `201` traz a variável, com o `scope`, o `version_id` e o `version_state` dela:
+
+  ```json
+  {
+    "uuid": "12345678-1234-4123-8123-123456789abc",
+    "key": "COUNTERS",
+    "value": "durable-object:Counter",
+    "secret": false,
+    "last_editor": "user@example.com",
+    "created_at": "2026-01-01T12:00:00.590709-03:00",
+    "updated_at": "2026-01-01T12:00:00.590709-03:00",
+    "scope": [
+      {
+        "resource_type": "global"
+      }
+    ],
+    "version_id": "AA11BB22",
+    "version_state": "queued"
+  }
+  ```
+
+  A resposta é um trecho. Você não precisa esperar `version_state` mudar antes do próximo passo.
+
+  </DocStep>
+</DocSteps>
+
+A conta tem o binding. Uma Function que exporta uma classe chamada `Counter` lê o binding como `env.COUNTERS`.
+
+---
+
+## Crie a Function e faça o build da versão dela
+
+O código da Function tem dois exports: um export default que responde a requisições HTTP e a classe `Counter`, que define o Durable Object:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+const HELP =
+  "Select a Durable Object to contact by using" +
+  " the `name` URL query string parameter, for example, ?name=A";
+
+export default {
+  async fetch(request, env) {
+    let url = new URL(request.url);
+    let name = url.searchParams.get("name");
+    if (!name) {
+      return new Response(HELP);
+    }
+
+    let stub = env.COUNTERS.getByName(name);
+
+    let count = null;
+    switch (url.pathname) {
+      case "/increment":
+        count = await stub.increment();
+        break;
+      case "/decrement":
+        count = await stub.decrement();
+        break;
+      case "/":
+        count = await stub.getCounterValue();
+        break;
+      default:
+        return new Response("Not found", { status: 404 });
+    }
+
+    return new Response(`Durable Object '${name}' count: ${count}`);
+  },
+};
+
+export class Counter extends DurableObject {
+  async getCounterValue() {
+    let value = (await this.ctx.storage.get("value")) || 0;
+    return value;
+  }
+
+  async increment(amount = 1) {
+    let value = (await this.ctx.storage.get("value")) || 0;
+    value += amount;
+    await this.ctx.storage.put("value", value);
+    return value;
+  }
+
+  async decrement(amount = 1) {
+    let value = (await this.ctx.storage.get("value")) || 0;
+    value -= amount;
+    await this.ctx.storage.put("value", value);
+    return value;
+  }
+}
+```
+
+A cada requisição, o handler lê o parâmetro de query `name` e o passa para `env.COUNTERS.getByName(name)`. Essa chamada retorna um stub: o valor que envia chamadas a um objeto. Depois, o handler chama um método de `Counter` no stub, e o método mantém a contagem em `this.ctx.storage`.
+
+O campo `code` do corpo da requisição leva o código como uma string JSON. Essa string contém aspas simples, então você envia o corpo a partir de um arquivo. Para criar a Function e fazer o build da versão dela, envie duas requisições `POST` sob `/v6/workspace/functions` e depois leia o estado da versão:
+
+<DocSteps>
+  <DocStep title="Escreva o corpo da requisição em um arquivo">
+
+  Salve o conteúdo a seguir como `function.json`, no diretório em que você executa o `curl`. O arquivo `rule.json` de um passo posterior fica no mesmo diretório:
+
+  ```json
+  {
+    "name": "counter",
+    "code": "import { DurableObject } from \"azion:durable_objects\";\n\nconst HELP =\n  \"Select a Durable Object to contact by using\" +\n  \" the `name` URL query string parameter, for example, ?name=A\";\n\nexport default {\n  async fetch(request, env) {\n    let url = new URL(request.url);\n    let name = url.searchParams.get(\"name\");\n    if (!name) {\n      return new Response(HELP);\n    }\n\n    let stub = env.COUNTERS.getByName(name);\n\n    let count = null;\n    switch (url.pathname) {\n      case \"/increment\":\n        count = await stub.increment();\n        break;\n      case \"/decrement\":\n        count = await stub.decrement();\n        break;\n      case \"/\":\n        count = await stub.getCounterValue();\n        break;\n      default:\n        return new Response(\"Not found\", { status: 404 });\n    }\n\n    return new Response(`Durable Object '${name}' count: ${count}`);\n  },\n};\n\nexport class Counter extends DurableObject {\n  async getCounterValue() {\n    let value = (await this.ctx.storage.get(\"value\")) || 0;\n    return value;\n  }\n\n  async increment(amount = 1) {\n    let value = (await this.ctx.storage.get(\"value\")) || 0;\n    value += amount;\n    await this.ctx.storage.put(\"value\", value);\n    return value;\n  }\n\n  async decrement(amount = 1) {\n    let value = (await this.ctx.storage.get(\"value\")) || 0;\n    value -= amount;\n    await this.ctx.storage.put(\"value\", value);\n    return value;\n  }\n}\n"
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Crie a Function">
+
+  Envie a requisição `POST`:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/workspace/functions \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data @function.json
+  ```
+
+  Uma resposta `202` traz a Function e a primeira versão dela, um draft:
+
+  ```json
+  {
+    "data": {
+      "id": 12345,
+      "name": "counter",
+      "last_editor": "user@example.com",
+      "last_modified": "2026-01-01T12:00:02.103448Z",
+      "product_version": "2.0",
+      "runtime": "azion_js",
+      "execution_environment": "application",
+      "default_args": {},
+      "azion_form": {},
+      "reference_count": 0,
+      "acquired_version": null,
+      "vendor": null,
+      "version_id": "AB12CD34",
+      "version_state": "draft"
+    }
+  }
+  ```
+
+  A resposta é um trecho: a resposta completa também contém o código em `data.code`. Registre `data.id` como `<function-id>` e `data.version_id` como `<function-version-id>`.
+
+  </DocStep>
+  <DocStep title="Faça o build da versão da Function">
+
+  Troque `<function-id>` e `<function-version-id>` pelos valores que você registrou:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/workspace/functions/<function-id>/versions/<function-version-id>/build \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "comment": "counter"
+  }'
+  ```
+
+  Uma resposta `202` traz a versão no estado `queued`:
+
+  ```json
+  {
+    "version_id": "AB12CD34",
+    "version_state": "queued",
+    "build_comment": "counter"
+  }
+  ```
+
+  A resposta é um trecho.
+
+  </DocStep>
+  <DocStep title="Leia o estado da versão da Function">
+
+  Envie uma requisição `GET` para a versão:
+
+  ```bash
+  curl --request GET \
+    --url https://api.azion.com/v6/workspace/functions/<function-id>/versions/<function-version-id> \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]'
+  ```
+
+  A resposta traz `version_state` no nível superior do corpo dela. Repita a requisição até que `version_state` seja `ready`, o que leva alguns segundos.
+
+  </DocStep>
+</DocSteps>
+
+A Function tem uma versão pronta, e nada a executa ainda. Ela só é executada depois que uma Application a instancia e uma regra de requisição executa a instância.
+
+---
+
+## Execute a Function em uma Application
+
+Para executar uma Function, uma Application precisa de duas entidades: uma Function Instance e uma regra de requisição. As duas entram na primeira versão da Application, que começa como um draft. A regra deste guia executa a instância em toda requisição cuja URI começa com `/`.
+
+Para criar a Application, adicionar as duas entidades ao draft dela e fazer o build do draft, envie quatro requisições `POST` sob `/v6/workspace/applications`. Depois, leia o estado da versão:
+
+<DocSteps>
+  <DocStep title="Crie a Application">
+
+  Envie a requisição `POST`:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/workspace/applications \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "name": "counter-app"
+  }'
+  ```
+
+  Uma resposta `202` traz a Application e a primeira versão dela, um draft. Em `modules`, `functions` já está ativado:
+
+  ```json
+  {
+    "data": {
+      "id": 1234567890,
+      "name": "counter-app",
+      "last_editor": "user@example.com",
+      "last_modified": "2026-01-01T12:00:08.788453Z",
+      "modules": {
+        "cache": {
+          "enabled": true
+        },
+        "functions": {
+          "enabled": true
+        },
+        "application_accelerator": {
+          "enabled": false
+        },
+        "image_processor": {
+          "enabled": false
+        }
+      },
+      "debug": false,
+      "product_version": "6.0",
+      "version_id": "AE56FG78",
+      "version_state": "draft"
+    }
+  }
+  ```
+
+  Registre `data.id` como `<application-id>` e `data.version_id` como `<application-version-id>`.
+
+  </DocStep>
+  <DocStep title="Adicione a Function Instance ao draft">
+
+  Troque `<application-id>`, `<application-version-id>` e `<function-id>` pelos valores que você registrou:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/workspace/applications/<application-id>/versions/<application-version-id>/functions \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "name": "counter",
+    "function": <function-id>,
+    "args": {}
+  }'
+  ```
+
+  Uma resposta `202` traz a Function Instance:
+
+  ```json
+  {
+    "data": {
+      "id": 12347,
+      "name": "counter",
+      "args": {},
+      "azion_form": {},
+      "function": 12345,
+      "last_editor": "user@example.com",
+      "last_modified": "2026-01-01T12:00:10.243263Z",
+      "created_at": "2026-01-01T12:00:10.320634Z"
+    }
+  }
+  ```
+
+  Registre `data.id` como `<instance-id>`. Esse ID não é o valor de `function`, que é o ID da Function.
+
+  </DocStep>
+  <DocStep title="Escreva a regra em um arquivo">
+
+  Você também envia a regra a partir de um arquivo, o que deixa o corpo JSON dela livre das aspas do shell. Salve o conteúdo a seguir como `rule.json` e troque `<instance-id>` pelo ID que você registrou:
+
+  ```json
+  {
+    "name": "counter",
+    "criteria": [
+      [
+        {
+          "conditional": "if",
+          "variable": "${uri}",
+          "operator": "starts_with",
+          "argument": "/"
+        }
+      ]
+    ],
+    "behaviors": [
+      {
+        "type": "run_function",
+        "attributes": {
+          "value": <instance-id>
+        }
+      }
+    ]
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Adicione a regra de requisição ao draft">
+
+  Troque `<application-id>` e `<application-version-id>` pelos valores que você registrou:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/workspace/applications/<application-id>/versions/<application-version-id>/request_rules \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data @rule.json
+  ```
+
+  Uma resposta `202` traz a regra:
+
+  ```json
+  {
+    "data": {
+      "id": 234567,
+      "name": "counter",
+      "criteria": [
+        [
+          {
+            "conditional": "if",
+            "variable": "${uri}",
+            "operator": "starts_with",
+            "argument": "/"
+          }
+        ]
+      ],
+      "behaviors": [
+        {
+          "type": "run_function",
+          "attributes": {
+            "value": 12347
+          }
+        }
+      ],
+      "description": "",
+      "order": 0,
+      "last_editor": "user@example.com",
+      "last_modified": "2026-01-01T12:00:12.679280Z",
+      "created_at": "2026-01-01T12:00:12.679302Z"
+    }
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Faça o build da versão da Application">
+
+  Troque `<application-id>` e `<application-version-id>` pelos valores que você registrou:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/workspace/applications/<application-id>/versions/<application-version-id>/build \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "comment": "counter"
+  }'
+  ```
+
+  Uma resposta `202` traz a versão no estado `queued`:
+
+  ```json
+  {
+    "version_id": "AE56FG78",
+    "version_state": "queued",
+    "build_comment": "counter"
+  }
+  ```
+
+  A resposta é um trecho.
+
+  </DocStep>
+  <DocStep title="Leia o estado da versão da Application">
+
+  Envie uma requisição `GET` para a versão:
+
+  ```bash
+  curl --request GET \
+    --url https://api.azion.com/v6/workspace/applications/<application-id>/versions/<application-version-id> \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]'
+  ```
+
+  A resposta traz `version_state` no nível superior do corpo dela. Repita a requisição até que `version_state` seja `ready`, o que leva alguns segundos.
+
+  </DocStep>
+</DocSteps>
+
+A versão pronta da Application executa a Function em toda requisição. Nenhuma requisição chega à Application ainda, porque nenhuma Release leva essa versão.
+
+---
+
+## Faça o deploy da Application em uma Release
+
+Um Deployment é um recurso da plataforma que guarda Releases, e uma Release leva versões prontas. A Release deste guia leva duas: a versão da Application e a versão da Function que a instância dela executa. Uma Release só entra em vigor depois que você a ativa.
+
+Para fazer o deploy das duas versões, envie quatro requisições `POST` sob `/v6/deployments` e leia o estado da Release antes de ativá-la:
+
+<DocSteps>
+  <DocStep title="Crie o Deployment">
+
+  Envie a requisição `POST`:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/deployments \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "name": "counter-deployment",
+    "binding_policy": "STRICT",
+    "deployment_policy": "single_version"
+  }'
+  ```
+
+  Com `single_version`, o Deployment mantém uma Release ativa por vez. Com `STRICT`, toda Release do Deployment contém os mesmos recursos, cada um na versão que a Release define. Uma resposta `201` traz o Deployment:
+
+  ```json
+  {
+    "data": {
+      "id": 2001,
+      "name": "counter-deployment",
+      "description": null,
+      "binding_policy": "STRICT",
+      "deployment_policy": "single_version",
+      "strategy_defaults": {},
+      "created_at": "2026-01-01T12:00:20.000Z",
+      "last_modified": "2026-01-01T12:00:20.000Z"
+    }
+  }
+  ```
+
+  A resposta é um trecho. Registre `data.id` como `<deployment-id>`. A resposta completa também traz `"version_state": "draft"`, e o Deployment não precisa de build.
+
+  </DocStep>
+  <DocStep title="Crie a Release">
+
+  Troque os IDs e os IDs de versão pelos valores que você registrou:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/deployments/<deployment-id>/releases \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "resources": [
+      {
+        "resource_type": "application",
+        "resource_id": <application-id>,
+        "version_id": "<application-version-id>"
+      },
+      {
+        "resource_type": "function",
+        "resource_id": <function-id>,
+        "version_id": "<function-version-id>"
+      }
+    ]
+  }'
+  ```
+
+  Uma resposta `202` traz a Release, um draft:
+
+  ```json
+  {
+    "data": {
+      "id": "AM34NP56",
+      "state": "draft"
+    }
+  }
+  ```
+
+  Registre `data.id` como `<release-id>`.
+
+  </DocStep>
+  <DocStep title="Faça o build da Release">
+
+  Troque `<deployment-id>` e `<release-id>` pelos IDs que você registrou:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/deployments/<deployment-id>/releases/<release-id>/build \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data '{}'
+  ```
+
+  Uma resposta `202` traz a Release no estado `queued`:
+
+  ```json
+  {
+    "data": {
+      "id": "AM34NP56",
+      "state": "queued"
+    }
+  }
+  ```
+
+  A resposta é um trecho.
+
+  </DocStep>
+  <DocStep title="Leia o estado da Release">
+
+  Envie uma requisição `GET` para a Release:
+
+  ```bash
+  curl --request GET \
+    --url https://api.azion.com/v6/deployments/<deployment-id>/releases/<release-id> \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]'
+  ```
+
+  A resposta traz o estado da Release em `data.state`. Repita a requisição até que `data.state` seja `ready`, o que leva alguns segundos.
+
+  </DocStep>
+  <DocStep title="Ative a Release">
+
+  Troque `<deployment-id>` e `<release-id>` pelos IDs que você registrou:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/deployments/<deployment-id>/releases/<release-id>/activate \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data '{}'
+  ```
+
+  Uma resposta `202` traz a Release:
+
+  ```json
+  {
+    "data": {
+      "id": "AM34NP56",
+      "state": "ready"
+    }
+  }
+  ```
+
+  </DocStep>
+</DocSteps>
+
+A Release está em vigor no Deployment, com a sua Application e a sua Function. Nenhum domínio chega ao Deployment ainda, porque nenhum Workload liga um Environment a ele.
+
+---
+
+## Crie o Workload
+
+Um Workload tem o domínio que recebe as requisições. O binding do Workload, o campo `bindings`, liga um Environment a um Deployment. As requisições ao domínio de um binding do Workload recebem a Release que está em vigor nesse Deployment.
+
+Para criar o Workload, leia o ID do Environment Production com uma requisição `GET` para `/v6/environments`. Depois, envie uma requisição `POST` para `/v6/workspace/workloads`:
+
+<DocSteps>
+  <DocStep title="Leia o Environment Production">
+
+  Envie a requisição `GET`:
+
+  ```bash
+  curl --request GET \
+    --url https://api.azion.com/v6/environments \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]'
+  ```
+
+  Uma resposta `200` lista os Environments da conta:
+
+  ```json
+  {
+    "count": 2,
+    "total_pages": 1,
+    "page": 1,
+    "page_size": 10,
+    "next": null,
+    "previous": null,
+    "results": [
+      {
+        "id": 1001,
+        "name": "Production",
+        "deployment_policy": "single_version"
+      }
+    ]
+  }
+  ```
+
+  A resposta é um trecho que mantém o Environment Production. Registre o `id` dele como `<environment-id>`. A `deployment_policy` dele é a política que você deu ao Deployment.
+
+  </DocStep>
+  <DocStep title="Crie o Workload">
+
+  Troque `<environment-id>` e `<deployment-id>` pelos IDs que você registrou:
+
+  ```bash
+  curl --request POST \
+    --url https://api.azion.com/v6/workspace/workloads \
+    --header 'Accept: application/json' \
+    --header 'Authorization: Token [TOKEN VALUE]' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "name": "counter-workload",
+    "bindings": [
+      {
+        "environment_id": <environment-id>,
+        "deployment_id": <deployment-id>
+      }
+    ]
+  }'
+  ```
+
+  Uma resposta `202` traz o Workload. O binding do Workload lista o domínio que a Azion atribuiu:
+
+  ```json
+  {
+    "data": {
+      "id": 1234567891,
+      "name": "counter-workload",
+      "last_editor": "user@example.com",
+      "last_modified": "2026-01-01T12:00:50.509769Z",
+      "created_at": "2026-01-01T12:00:50.509785Z",
+      "bindings": [
+        {
+          "deployment_id": 2001,
+          "environment_id": 1001,
+          "domains": [
+            {
+              "domain": "xxxxxxxxxxxx.azion.run",
+              "certificate": null
+            }
+          ]
+        }
+      ]
+    }
+  }
+  ```
+
+  A resposta é um trecho. Registre `data.bindings[0].domains[0].domain` como `<workload-domain>`. A resposta completa também traz um campo `data.workload_domain` com outro hostname, e o domínio a chamar é o do binding do Workload.
+
+  </DocStep>
+</DocSteps>
+
+O binding do Workload liga o Environment Production ao seu Deployment, então as requisições ao domínio dele executam a Function.
+
+---
+
+## Chame o contador
+
+O Workload responde no domínio do binding do Workload, por HTTPS. Se a primeira requisição, para `/`, não receber a resposta que o passo dela mostra, espere e envie-a de novo. Repita só essa primeira requisição: uma requisição `/increment` ou `/decrement` que você envia de novo muda a contagem.
+
+Esse domínio é o valor `bindings[0].domains[0].domain` na resposta que criou o seu Workload. Para chamar o contador, troque `<workload-domain>` em cada requisição pelo domínio:
+
+<DocSteps>
+  <DocStep title="Peça o path raiz sem nome">
+
+  ```bash
+  curl 'https://<workload-domain>/'
+  ```
+
+  Sem o parâmetro `name`, a Function retorna o texto de ajuda dela:
+
+  ```text
+  Select a Durable Object to contact by using the `name` URL query string parameter, for example, ?name=A
+  ```
+
+  </DocStep>
+  <DocStep title="Incremente a contagem de A">
+
+  ```bash
+  curl 'https://<workload-domain>/increment?name=A'
+  ```
+
+  O objeto do nome `A` armazena uma contagem pela primeira vez:
+
+  ```text
+  Durable Object 'A' count: 1
+  ```
+
+  </DocStep>
+  <DocStep title="Incremente a contagem de A de novo">
+
+  ```bash
+  curl 'https://<workload-domain>/increment?name=A'
+  ```
+
+  A requisição chega ao mesmo objeto, que soma um à contagem dele:
+
+  ```text
+  Durable Object 'A' count: 2
+  ```
+
+  </DocStep>
+  <DocStep title="Decremente a contagem de A">
+
+  ```bash
+  curl 'https://<workload-domain>/decrement?name=A'
+  ```
+
+  O objeto subtrai um da contagem dele:
+
+  ```text
+  Durable Object 'A' count: 1
+  ```
+
+  </DocStep>
+  <DocStep title="Leia a contagem de B">
+
+  ```bash
+  curl 'https://<workload-domain>/?name=B'
+  ```
+
+  O nome `B` chega a outro objeto, cuja contagem começa em zero:
+
+  ```text
+  Durable Object 'B' count: 0
+  ```
+
+  </DocStep>
+  <DocStep title="Leia a contagem de A">
+
+  ```bash
+  curl 'https://<workload-domain>/?name=A'
+  ```
+
+  A requisição de `B` não mudou a contagem de `A`:
+
+  ```text
+  Durable Object 'A' count: 1
+  ```
+
+  </DocStep>
+</DocSteps>
+
+A sua primeira aplicação com Durable Objects está em execução. A Function envia as requisições de cada nome a um objeto, e esse objeto armazena a contagem do nome no armazenamento próprio dele.
+
+---
+
+## Próximos passos
+
+<DocCardGroup cols={2}>
+  <DocCard title="Vincule uma classe de Durable Object a uma Function" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/vincular-uma-classe-de-durable-object-a-uma-function/" label="Crie o binding da sua própria classe e leia-o no código da sua Function." />
+  <DocCard title="Enderece um Durable Object por nome ou ID" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/enderecar-um-durable-object-por-nome-ou-id/" label="Selecione o objeto ao qual uma requisição chega, com um nome ou com um ID único." />
+  <DocCard title="Chame um Durable Object com RPC ou fetch" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/chamar-um-durable-object-com-rpc-ou-fetch/" label="Chame um método de um objeto, como o contador faz, ou envie uma requisição ao objeto." />
+  <DocCard title="Crie uma sala de chat com Durable Objects" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/criar-uma-sala-de-chat-com-durable-objects/" label="Crie uma segunda aplicação: uma sala de chat que mantém conexões WebSocket abertas." />
+  <DocCard title="Durable Objects API" href="/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/" label="Consulte cada classe, método e opção que o seu código usa no Azion Runtime." />
+  <DocCard title="Limites de Durable Objects" href="/pt-br/documentacao/plataforma/durable-objects/limites/" label="Consulte os limites de nomes, valores armazenados, instruções SQL e dados de WebSocket." />
+</DocCardGroup>

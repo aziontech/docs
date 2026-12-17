@@ -1,0 +1,1127 @@
+---
+title: Durable Objects API
+description: >-
+  Look up the azion:durable_objects module and the namespace, stub, storage,
+  SQL, alarm, and WebSocket APIs that a Function uses in Azion Runtime.
+meta_tags: 'durable objects, azion:durable_objects, runtime api, durable object namespace, stub, rpc, storage, sql, alarms, websocket'
+namespace: documentation_runtime_durable_objects
+permalink: /documentation/devtools/runtime/api-reference/durable-objects/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+`azion:durable_objects` is the module a [Function](/en/documentation/platform/functions/) imports to define and call the objects of [Durable Objects](/en/documentation/platform/durable-objects/) in [Azion Runtime](/en/documentation/devtools/runtime/). A Durable Object is one object of a class that the Function exports. Each object has an ID and its own storage.
+
+This page uses four terms:
+
+- **Binding.** An environment variable of the account whose value is `durable-object:<ClassName>`.
+- **Namespace.** The value that a binding gives in `env`.
+- **Stub.** The value that sends calls to one object.
+- **Event.** One call into an object: a fetch call, an RPC method call, an alarm, or a WebSocket handler call.
+
+---
+
+## Module exports
+
+`azion:durable_objects` exports five names: `DurableObject`, `RpcTarget`, `RpcStub`, `env`, and `waitUntil`. `DurableObject` is not a global, so a Function imports it before it declares a class.
+
+This Function exports a class that extends `DurableObject` and calls one of its methods through a binding with the key `MY_DURABLE_OBJECT`:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export class MyDurableObject extends DurableObject {
+  async sayHello(name) {
+    return `Hello, ${name}!`;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const stub = env.MY_DURABLE_OBJECT.getByName("foo");
+    const greeting = await stub.sayHello("world");
+    return new Response(greeting);
+  },
+};
+```
+
+| Export | Kind | What it is |
+| --- | --- | --- |
+| `DurableObject` | Class | The base class of a class that receives RPC calls |
+| `RpcTarget` | Class | The base class of a JavaScript object that crosses RPC by reference |
+| `RpcStub` | Class | A wrapper that turns a JavaScript object or a function into a stub |
+| `env` | Object | A read-only view of the variables of the current event |
+| `waitUntil` | Function | A way to keep the current event open until a promise settles |
+
+### RPC target
+
+`RpcTarget` is the base class of a JavaScript object that crosses RPC by reference. A JavaScript object of such a class, in an argument or in a result, arrives as a stub. A call on that stub runs on the original JavaScript object.
+
+### RPC stub
+
+`RpcStub` wraps a JavaScript object or a function in a stub. `new RpcStub(target)` returns the stub. When `target` is `null` or a primitive, the constructor throws `TypeError: RpcStub requires an object or function.`
+
+### Env
+
+`env` is a read-only view of the variables of the current event. It refuses writes, deletes, and property definitions. A binding read from it is the same namespace that the `env` argument of the handler gives. A namespace read at module level works: Azion resolves its class at the first method call.
+
+### Wait until
+
+`waitUntil(promise)` adds a promise to the current event, and the event ends only after the promise settles. Azion logs a rejection with `console.error("waitUntil rejected", error)`. With no open event, such as at module level, the call throws `Error: Disallowed operation called within global scope.`
+
+---
+
+## Binding
+
+A binding is an environment variable of the account whose value is `durable-object:<ClassName>`. In the Function, `env.<KEY>` is then a namespace for that class, and its constructor name is `DurableObjectNamespace`. To create the variable, refer to [Bind a Durable Object class to a Function](/en/documentation/guides/application-development/functions-and-runtime/bind-a-durable-object-class-to-a-function/).
+
+Four rules decide what `env.<KEY>` holds:
+
+- **The prefix is case-sensitive.** A value that does not start with exactly `durable-object:`, such as `Durable-Object:MyDurableObject`, stays a string in `env`.
+- **The class is an export of the Function.** The Function exports the class from its main module, and the class name matches `^[A-Za-z_$][\w$]*$`.
+- **The binding is visible to every Function of the account.** The variable belongs to the account. Each Function reaches only the objects of the classes that it exports.
+- **An unknown class fails at the first method call.** In a Function that does not export the class, the read of `env.<KEY>` does not throw. The first namespace method call throws an `Error` with `code` set to `DO_UNKNOWN_CLASS`.
+
+The `DO_UNKNOWN_CLASS` error has this message, with the value of the variable in place of `durable-object:MyDurableObject`:
+
+```text
+durable-object:MyDurableObject names no Durable Object class of this function
+```
+
+`Azion.env.get("<KEY>")` returns the raw string of the variable, such as `durable-object:MyDurableObject`, and not a namespace. For more information about variables, refer to [Environment variables](/en/documentation/platform/functions/environment-variables/).
+
+---
+
+## Namespace
+
+A namespace is the value that a binding gives in `env`. It creates the IDs and the stubs of one class. A name gives the same object on every call, and a unique ID is random.
+
+This Function creates an object with a unique ID on `POST /rooms`, and reaches an object by name or by ID on `/rooms/<name-or-id>`:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/rooms") {
+      const id = env.ROOMS.newUniqueId();
+      return new Response(id.toString());
+    }
+
+    const name = url.pathname.slice("/rooms/".length);
+    let id;
+    try {
+      id = /^[0-9a-f]{64}$/.test(name)
+        ? env.ROOMS.idFromString(name)
+        : env.ROOMS.idFromName(name);
+    } catch {
+      return new Response("Unknown room", { status: 404 });
+    }
+    const stub = env.ROOMS.get(id);
+    return new Response(await stub.describe());
+  },
+};
+
+export class Room extends DurableObject {
+  async describe() {
+    const id = this.ctx.id;
+    return id.name ?? `unnamed room ${id.toString()}`;
+  }
+}
+```
+
+### Methods
+
+Every namespace method is synchronous. None of them calls the object.
+
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `idFromName` | `idFromName(name)` | The ID for `name` |
+| `idFromString` | `idFromString(id)` | The ID that the string encodes, with no name |
+| `newUniqueId` | `newUniqueId()` | A random ID, with no name |
+| `get` | `get(id)` | A stub for the object with that ID |
+| `getByName` | `getByName(name)` | A stub for the object with that name |
+| `jurisdiction` | `jurisdiction(value)` | The same namespace, for `null` or `undefined` only |
+
+### ID from name
+
+`idFromName` derives an ID from a name. The same name gives the same ID in the same namespace, and the same name in another namespace gives another ID. Azion converts `name` with `String()`.
+
+### ID from string
+
+`idFromString` parses the 64 hex digits that `id.toString()` returns. It accepts the digits in any case and returns a lowercase ID. It throws a `TypeError` in two cases:
+
+| Message | Cause |
+| --- | --- |
+| `Invalid Durable Object ID: must be 64 hex digits` | The string is not 64 hex digits |
+| `Durable Object ID is not valid for this namespace` | The ID belongs to another namespace |
+
+### New unique ID
+
+`newUniqueId` returns a random ID, so a client cannot derive it from a name. Give the client the string from `id.toString()`, and rebuild the ID later with `idFromString`. The `jurisdiction` option is not available: `newUniqueId({ jurisdiction: "eu" })` throws `Error: Jurisdiction restrictions are not implemented`.
+
+### Get
+
+`get` returns a stub for an ID of this namespace. It throws `TypeError: Durable Object ID is not valid for this namespace` for any other value. Azion ignores a second argument, so the `locationHint` option has no effect.
+
+### Get by name
+
+`getByName` returns the same stub as `get(idFromName(name))`. Azion ignores a second argument. A name longer than 1024 UTF-8 bytes still reaches its object, but `stub.name` and `ctx.id.name` are `undefined` for it.
+
+### Jurisdiction
+
+`jurisdiction` returns the same namespace when its argument is `null` or `undefined`. Any other value throws `Error: Jurisdiction restrictions are not implemented`.
+
+---
+
+## ID
+
+An ID is a `DurableObjectId`: the value that identifies one object in a namespace. Its text form has 64 hex digits. A namespace returns an ID from `idFromName`, `idFromString`, or `newUniqueId`, and the object reads its own ID as `ctx.id`.
+
+### Members
+
+An ID has two methods and one property:
+
+| Member | Signature | Returns |
+| --- | --- | --- |
+| `toString` | `toString()` | The 64 hex digits of the ID |
+| `equals` | `equals(other)` | `true` when `other` is an ID with the same value |
+| `name` | `name` | The name of the ID, or `undefined` |
+
+`name` holds the name passed to `idFromName` or `getByName`. It is `undefined` for an ID from `newUniqueId` or `idFromString`, and for a name longer than 1024 UTF-8 bytes.
+
+---
+
+## Class
+
+A Durable Object class is a class that the Function exports from its main module and that a binding names. Each ID gives one object of the class, and Azion calls the instance of that object once for each event.
+
+A class that extends `DurableObject` answers every kind of event. A class that does not extend `DurableObject` answers `fetch` only: `stub.fetch()` works, and an RPC call throws a `TypeError` with this message:
+
+```text
+The receiving Durable Object does not support RPC, because its class was not declared with `extends DurableObject`. In order to enable RPC, make sure your class extends the special class `DurableObject`, which can be imported from the module "azion:durable_objects".
+```
+
+### Members
+
+Azion calls these members of the class, one call for each event:
+
+| Member | Signature | Azion calls it |
+| --- | --- | --- |
+| `constructor` | `constructor(ctx, env)` | When it creates an instance |
+| `fetch` | `fetch(request)` | For each `stub.fetch()` call |
+| `alarm` | `alarm(alarmInfo)` | When the alarm of the object is due |
+| `webSocketMessage` | `webSocketMessage(ws, message)` | For each message on a hibernatable socket |
+| `webSocketClose` | `webSocketClose(ws, code, reason, wasClean)` | When a hibernatable socket closes |
+| `webSocketError` | `webSocketError(ws, error)` | When a hibernatable socket closes with no close handshake |
+| Any other public method | `method(...args)` | For each RPC call of that name on a stub |
+
+### Constructor
+
+`constructor(ctx, env)` of the base class stores `ctx` as `this.ctx` and `env` as `this.env`. A subclass that declares a constructor calls `super(ctx, env)` first. If the constructor throws, the event fails, and the next event creates a new instance.
+
+#### Parameters
+
+Azion passes two arguments to the constructor:
+
+| Parameter | Type | What it holds |
+| --- | --- | --- |
+| `ctx` | `DurableObjectState` | The state object of this Durable Object |
+| `env` | Object | The variables, with a namespace for each binding |
+
+An object can call another object: it reads the namespace from `this.env` and calls a stub, as a Function does.
+
+### Fetch
+
+`fetch(request)` receives a new `Request` with the URL, method, headers, body, and signal of the request the caller passed to `stub.fetch()`. It returns a `Response`. For any other return value, the caller gets status `200` with `String(value)` as the body.
+
+Four details of the request and the response hold for every call:
+
+- **Body.** A `GET` or `HEAD` request, or a request with an empty body, has a `null` body. For a `HEAD` request, the caller gets an empty body.
+- **Signal.** `request.signal` aborts with `Error("The client has disconnected")` when the caller disconnects.
+- **Metadata.** `request.metadata` is a read-only property with the Azion metadata of the caller's request. It is `undefined` when that request has none.
+- **Errors.** If `fetch` throws, `stub.fetch()` rejects in the caller with an `Error`. Its message carries the original message and a stack trace.
+
+When the class has no `fetch` method, `stub.fetch()` rejects with an `Error` whose message starts with `TypeError: inst.fetch is not a function`.
+
+### Alarm
+
+`alarm(alarmInfo)` runs when the alarm that the object set with `ctx.storage.setAlarm()` is due. A return or a resolved promise is a success, and Azion then deletes the alarm unless the handler set a new one. If the handler throws, Azion runs it again, up to six times.
+
+This is the `alarmInfo` argument of a first run:
+
+```json
+{
+  "scheduledTime": 1797458663000,
+  "retryCount": 0,
+  "isRetry": false
+}
+```
+
+#### Properties
+
+`alarmInfo` has three properties:
+
+| Property | Type | What it holds |
+| --- | --- | --- |
+| `scheduledTime` | number | A time, as a Unix timestamp in milliseconds |
+| `retryCount` | number | The number of failed runs so far |
+| `isRetry` | boolean | `true` when `retryCount` is above 0 |
+
+On a first run, `scheduledTime` is the time that the object passed to `setAlarm()`. On a retry, it holds a later time.
+
+### WebSocket handlers
+
+`webSocketMessage`, `webSocketClose`, and `webSocketError` receive the events of a hibernatable socket, which is a socket accepted with `ctx.acceptWebSocket()`. Azion does not call them for a socket accepted with `ws.accept()`.
+
+| Handler | Arguments |
+| --- | --- |
+| `webSocketMessage` | `ws`, and `message`: a string for a text frame, an `ArrayBuffer` for a binary frame |
+| `webSocketClose` | `ws`, the close `code`, the close `reason`, and `wasClean` |
+| `webSocketError` | `ws`, and an `Error` with the message `WebSocket closed abnormally` |
+
+`wasClean` is `true` when the close handshake finished. For example, when a client closes with code `4001` and the reason `bob leaves`, Azion calls `webSocketClose(ws, 4001, "bob leaves", true)`. When the client disconnects with no close frame and the class has `webSocketError`, Azion calls only `webSocketError`. Without that method, `webSocketClose` receives the code `1006` and `wasClean` set to `false`.
+
+### RPC methods
+
+Every public method of a class that extends `DurableObject` is callable through a stub, own or inherited, whatever its name. A method whose name starts with `_` is callable too. A `#private` method is not reachable, so declare each helper method as `#private`.
+
+Each RPC call runs as its own event. A call from the object to itself, or back to its caller, does not deadlock. A call to a method that the class does not have, or to a `#private` method, throws `TypeError: The RPC receiver does not implement the method "<name>".`
+
+---
+
+## State object
+
+The state object is the `DurableObjectState` that Azion passes to the constructor as `ctx`. The base class stores it as `this.ctx`. It gives the object its ID, its storage, control over concurrent events, and its hibernatable sockets.
+
+This class loads a total from storage in the constructor, inside `ctx.blockConcurrencyWhile()`, so no event runs before the field is set:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export class Visits extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.total = (await ctx.storage.get("total")) ?? 0;
+    });
+  }
+
+  async hit() {
+    this.total += 1;
+    await this.ctx.storage.put("total", this.total);
+    return this.total;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const total = await env.VISITS.getByName("home").hit();
+    return new Response(`Visits: ${total}`);
+  },
+};
+```
+
+### Members
+
+`ctx` has 10 members:
+
+| Member | Signature | What it does |
+| --- | --- | --- |
+| `id` | `id` | Holds the ID of the object |
+| `storage` | `storage` | Holds the storage of the object |
+| `blockConcurrencyWhile` | `blockConcurrencyWhile(callback)` | Runs `callback` while no other event reaches the object |
+| `waitUntil` | `waitUntil(promise)` | Keeps the current event open until `promise` settles |
+| `abort` | `abort(reason)` | Discards the instance and rejects its running events |
+| `acceptWebSocket` | `acceptWebSocket(ws, tags)` | Accepts a socket as hibernatable |
+| `getWebSockets` | `getWebSockets(tag)` | Returns the hibernatable sockets of the object |
+| `setWebSocketAutoResponse` | `setWebSocketAutoResponse(pair)` | Sets the auto-response of the object |
+| `getWebSocketAutoResponse` | `getWebSocketAutoResponse()` | Returns the auto-response, or `null` |
+| `getWebSocketAutoResponseTimestamp` | `getWebSocketAutoResponseTimestamp(ws)` | Returns the time of the last auto-response on a socket |
+
+`ctx.id.name` is the name when a caller reached the object with `idFromName` or `getByName`. It is `undefined` for an object reached by a unique ID, and for a name longer than 1024 UTF-8 bytes. The five WebSocket members are described under [WebSocket connections](#websocket-connections).
+
+### Block concurrency
+
+`blockConcurrencyWhile(callback)` runs `callback` while no other event reaches the object, and returns a promise of the callback's result. Timers and `fetch()` responses of other events wait too. Azion calls `callback` with no `this`.
+
+If the callback throws, the call rethrows the error and Azion discards the instance. Azion also discards the instance when the callback runs longer than 30 seconds. The call throws in three more cases:
+
+| Message | Cause |
+| --- | --- |
+| `TypeError: blockConcurrencyWhile() requires a function` | `callback` is not a function |
+| `Error: blockConcurrencyWhile() calls are nested too deeply.` | The calls nest deeper than 64 levels |
+| `Error: A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.` | The callback ran longer than 30 seconds |
+
+A method that reads a stored value and then writes it, with no outbound `fetch()` call between the read and the write, loses no update. Such a method needs no lock. While a method awaits an outbound `fetch()`, another event can run. Read the state again after that `await`.
+
+### Wait until
+
+`ctx.waitUntil(promise)` adds a promise to the current event. It does not delay the response of the handler, and the event ends after the promise settles.
+
+### Abort
+
+`ctx.abort(reason)` discards the instance on purpose. The running events of the object reject with an `Error`. Its message starts with the reason, which is the message of an `Error` or `String(reason)` for any other value, and it carries a stack trace. The caller gets the rejection even when the handler catches the error that `abort()` throws.
+
+The next call to the object reaches a new instance, and the stored data is intact. A handler that outlives the abort and writes to storage gets `Error: Durable Object storage is closed: the object was reset`.
+
+---
+
+## Storage
+
+`ctx.storage` is the storage of one object: a key-value API, an alarm, and a SQL database. Stored data stays when Azion discards the instance of the object.
+
+This class keeps one record for each item under the prefix `item:`, lists the records, and moves them to an order inside a transaction:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+const key = (sku) => `item:${sku}`;
+
+export class Cart extends DurableObject {
+  async add(sku, quantity) {
+    const item = { sku, quantity, addedAt: new Date() };
+    await this.ctx.storage.put(key(sku), item);
+  }
+
+  async items() {
+    const items = await this.ctx.storage.list({
+      prefix: "item:",
+      limit: 100,
+    });
+    return [...items.values()];
+  }
+
+  async quantities(skus) {
+    const found = await this.ctx.storage.get(skus.map(key));
+    return [...found.values()].map((i) => [i.sku, i.quantity]);
+  }
+
+  async remove(skus) {
+    return this.ctx.storage.delete(skus.map(key));
+  }
+
+  async checkout(orderId) {
+    return this.ctx.storage.transaction(async (txn) => {
+      const items = await txn.list({ prefix: "item:" });
+      await txn.put(`order:${orderId}`, [...items.values()]);
+      await txn.delete([...items.keys()]);
+      return items.size;
+    });
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const cart = env.CARTS.getByName("cart-42");
+    await cart.add("sku-1", 2);
+    return Response.json(await cart.items());
+  },
+};
+```
+
+### Members
+
+`ctx.storage` has these members:
+
+| Member | Signature | Returns |
+| --- | --- | --- |
+| `get` | `get(key)` | A promise of the value, or of `undefined` |
+| `get` | `get(keys)` | A promise of a `Map` of the keys that exist |
+| `put` | `put(key, value)` | A promise of `undefined` |
+| `put` | `put(entries)` | A promise of `undefined` |
+| `delete` | `delete(key)` | A promise of `true` when the key existed |
+| `delete` | `delete(keys)` | A promise of the number of keys deleted |
+| `list` | `list(options)` | A promise of a `Map` in key order |
+| `deleteAll` | `deleteAll()` | A promise of `undefined` |
+| `sync` | `sync()` | A promise of `undefined` |
+| `transaction` | `transaction(callback)` | A promise of the callback's result |
+| `transactionSync` | `transactionSync(callback)` | The value the callback returns |
+| `getAlarm`, `setAlarm`, `deleteAlarm` | Refer to [Alarms](#alarms) | Refer to [Alarms](#alarms) |
+| `sql` | `sql` | The SQL interface. Refer to [SQL](#sql) |
+| `kv` | `kv` | The synchronous key-value interface |
+
+### Keys and values
+
+Keys are strings, and they sort in UTF-8 byte order. Azion converts a number key to a string, so `put(1, value)` stores the key `"1"`, and `"10"` sorts before `"9"`. Pad numbers to one width if you list them in order. The empty string is a valid key, and a `Symbol` key throws.
+
+Values are structured clones, so a stored value comes back with the same types:
+
+| Value | Result |
+| --- | --- |
+| `Map`, `Set`, `Uint8Array`, `bigint`, `Date`, `null`, and values with cycles | Stored |
+| `undefined` | No error. `get` returns `undefined` for the key |
+| A stub from `namespace.get()` | Stored |
+| `URL`, `Headers`, `Request`, `Response`, `Blob`, and the other built-in classes | `DataCloneError` |
+| A function | `DataCloneError` |
+| A stub received from RPC, or an `RpcTarget` | `DataCloneError` |
+
+The message for a built-in class names the class: `Could not serialize object of type "URL". This type does not support serialization.` The message for a function carries its source, such as `() => 1 could not be cloned.`
+
+One stored value holds at most 2,200,000 bytes. A `put()` of a larger value throws `Error: storage.put: string or blob too big`. For more information, refer to [Durable Objects limits](/en/documentation/platform/durable-objects/limits/).
+
+### Get
+
+`get(key)` reads one key and returns its value, or `undefined` when the key is missing. `get(keys)` reads an array of keys and returns a `Map`. The `Map` leaves out the missing keys, holds a repeated key once, and is empty for an empty array.
+
+### Put
+
+`put(key, value)` writes one key. `put(entries)` writes every entry of a `Map` or of a plain JavaScript object, and an empty `Map` or object does nothing. If one entry cannot be encoded, Azion stores none of them.
+
+An array is not a list of entries. Azion treats it as a JavaScript object with the keys `"0"`, `"1"`, and so on.
+
+### Delete
+
+`delete(key)` returns `true` when the key existed and `false` when it did not. `delete(keys)` returns the number of keys that it deleted, which is 0 for an empty array.
+
+### List
+
+`list(options)` returns a `Map` of keys and values in ascending key order. With no options, it returns every key of the object. Every option is optional:
+
+| Option | Type | What it does |
+| --- | --- | --- |
+| `prefix` | string | Returns only the keys with this prefix. It combines with the range options |
+| `start` | string | Sets the first key, included |
+| `startAfter` | string | Starts after this key |
+| `end` | string | Sets the last key, not included |
+| `limit` | number | Sets the most keys to return. The method has no cap |
+| `reverse` | boolean | Returns the keys in descending order. With `limit`, it returns the last keys |
+
+### Delete all
+
+`deleteAll()` deletes every key, the alarm, and every SQL table of the object.
+
+### Sync
+
+`sync()` returns a promise that resolves to `undefined` after Azion applies the queued `put()` calls.
+
+### Transactions
+
+`transaction(callback)` runs an asynchronous callback in a transaction. The callback receives `txn`, which has the methods of `ctx.storage` plus `rollback()`. The transaction commits when the callback returns, and `transaction()` resolves to the callback's result. It rolls back when the callback throws or calls `txn.rollback()`, and it rethrows the error of the callback.
+
+Three more rules apply to a transaction:
+
+- `txn.get()` and `txn.list()` return the writes and the deletes of the transaction.
+- Transactions on one storage run one after the other, and a `transaction()` call inside a callback nests.
+- `txn.put()` throws `DataCloneError` at the call, not at the commit.
+
+`transactionSync(callback)` runs a synchronous callback, such as several `sql.exec()` calls, in a transaction. It commits when the callback returns and gives back the value that the callback returns. It rolls back and rethrows when the callback throws.
+
+A `rollback()` call outside a transaction throws `TypeError: rollback() must be called on a transaction`.
+
+### Synchronous key-value methods
+
+`ctx.storage.kv` is a synchronous interface to the same keys that the asynchronous methods read and write.
+
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `get` | `kv.get(key)` | The value, or `undefined` |
+| `put` | `kv.put(key, value)` | Nothing |
+| `delete` | `kv.delete(key)` | `true` when the key existed |
+| `list` | `kv.list(options)` | An iterator of `[key, value]` pairs |
+
+`kv.list()` takes the options of `list()`. Only one `kv.list()` iterator can exist at a time. A read from an iterator after a second `kv.list()` call throws this error:
+
+```text
+kv.list() iterator was invalidated because a new call to kv.list() was started. Only one kv.list() iterator can exist at a time.
+```
+
+---
+
+## Alarms
+
+An alarm is a time that an object sets with `ctx.storage.setAlarm()`. When the alarm is due, Azion calls the `alarm()` method of the class, with no request to start it. Each object has one alarm.
+
+This Function stores each request body in an object. The object sets an alarm 10 seconds after the first body, and sends every stored body upstream as one batch when the alarm runs:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    return env.BATCHER.getByName("main").fetch(request);
+  },
+};
+
+export class Batcher extends DurableObject {
+  async fetch(request) {
+    const key = `${Date.now()}:${crypto.randomUUID()}`;
+    await this.ctx.storage.put(key, await request.text());
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + 10_000);
+    }
+    return Response.json({ queued: key });
+  }
+
+  async alarm(alarmInfo) {
+    if (alarmInfo.isRetry) {
+      console.log(`alarm retry ${alarmInfo.retryCount}`);
+    }
+    const batch = await this.ctx.storage.list();
+    const response = await fetch("https://example.com/upstream", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify([...batch.values()]),
+    });
+    if (!response.ok) {
+      throw new Error(`upstream answered ${response.status}`);
+    }
+    await this.ctx.storage.delete([...batch.keys()]);
+  }
+}
+```
+
+### Methods
+
+`ctx.storage` has three alarm methods:
+
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `setAlarm` | `setAlarm(time)` | A promise of `undefined` |
+| `getAlarm` | `getAlarm()` | A promise of the alarm time, or of `null` |
+| `deleteAlarm` | `deleteAlarm()` | A promise of `undefined` |
+
+### Set alarm
+
+`setAlarm(time)` sets the alarm of the object. `time` is a `Date` or a Unix timestamp in milliseconds. A new call replaces the earlier time and sets the retry count back to 0.
+
+Four cases change when the alarm runs:
+
+- A time in the past is due immediately.
+- A `NaN` time, or an invalid `Date`, is due immediately too.
+- Two calls with the same time run the alarm once.
+- Inside a transaction, Azion registers the alarm at the commit.
+
+### Get alarm
+
+`getAlarm()` returns the alarm time as a Unix timestamp in milliseconds, or `null` when no alarm is set. It never returns `undefined`. During `alarm()`, it returns `null` unless the handler set a new alarm.
+
+### Delete alarm
+
+`deleteAlarm()` removes the alarm. `deleteAll()` removes it too.
+
+### Retries
+
+If `alarm()` throws, Azion runs it again after 2, 4, 8, 16, 32, and 64 seconds. A failing alarm runs at most seven times: the first run and six retries. On the retries, `alarmInfo.retryCount` goes from 1 to 6. After the seventh failed run, Azion drops the alarm, and `getAlarm()` returns `null`.
+
+Azion delivers an alarm at least once, so the handler can run twice for one alarm. Write a handler that is safe to run again.
+
+When the class has no `alarm()` method, `setAlarm()` still succeeds, and Azion drops the alarm as if the handler ran.
+
+---
+
+## SQL
+
+`ctx.storage.sql` runs SQL statements on a SQLite database that belongs to one object. Each object has its own tables, and `ctx.storage.deleteAll()` drops them.
+
+This class creates a table in the constructor, writes rows with `?` placeholders, and groups several writes with `transactionSync()`:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+const SCHEMA = `CREATE TABLE IF NOT EXISTS stock (
+  sku TEXT PRIMARY KEY,
+  quantity INTEGER NOT NULL
+)`;
+const UPSERT = "INSERT OR REPLACE INTO stock (sku, quantity) VALUES (?, ?)";
+const LOW_STOCK = `SELECT sku, quantity FROM stock
+  WHERE quantity < ? ORDER BY quantity`;
+const TOTAL = "SELECT COALESCE(SUM(quantity), 0) AS total FROM stock";
+
+export class Inventory extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec(SCHEMA);
+  }
+
+  async setStock(sku, quantity) {
+    this.ctx.storage.sql.exec(UPSERT, sku, quantity);
+  }
+
+  async lowStock(threshold) {
+    return this.ctx.storage.sql.exec(LOW_STOCK, threshold).toArray();
+  }
+
+  async total() {
+    return this.ctx.storage.sql.exec(TOTAL).one().total;
+  }
+
+  async restock(entries) {
+    this.ctx.storage.transactionSync(() => {
+      for (const [sku, quantity] of entries) {
+        this.ctx.storage.sql.exec(UPSERT, sku, quantity);
+      }
+    });
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const inventory = env.INVENTORY.getByName("main");
+    await inventory.setStock("sku-1", 3);
+    return Response.json(await inventory.lowStock(5));
+  },
+};
+```
+
+### Members
+
+`ctx.storage.sql` has two methods and one property:
+
+| Member | Signature | Returns |
+| --- | --- | --- |
+| `exec` | `sql.exec(query, ...bindings)` | A cursor over the rows |
+| `prepare` | `sql.prepare(query)` | A function that runs `query` |
+| `databaseSize` | `sql.databaseSize` | The size of the database, in bytes |
+
+### Exec
+
+`sql.exec(query, ...bindings)` runs `query` synchronously and returns a cursor. Each `?` placeholder in the query takes one value from `bindings`, in order. A query can hold several statements: they run in order, only the last one takes bindings, and its rows form the cursor.
+
+Every failure of `exec()` is an `Error` whose message starts with `SQL error: `:
+
+| Message | Cause |
+| --- | --- |
+| `SQL error: Wrong number of parameter bindings for SQL query.` | The number of bindings differs from the number of placeholders |
+| `SQL error: prepare SQL cursor: near "SELEC": syntax error` | The statement has a syntax error, here the word `SELEC` |
+| `SQL error: SQL code did not contain a statement` | The query is empty |
+
+### Binding types
+
+Each JavaScript value in `bindings` becomes one SQLite value:
+
+| JavaScript value | SQLite value |
+| --- | --- |
+| `null`, `undefined` | `NULL` |
+| `true`, `false` | `INTEGER` 1, 0 |
+| An integer number | `INTEGER` |
+| Any other number | `REAL` |
+| A string | `TEXT` |
+| An `ArrayBuffer` or a view such as `Uint8Array` | `BLOB` |
+| Any other JavaScript object | `NULL` |
+
+A `bigint` is not accepted: it throws `TypeError: Do not know how to serialize a BigInt`. A `BLOB` column reads back as an `ArrayBuffer`.
+
+### Cursor
+
+A cursor is the `SqlCursor` that `exec()` returns. It yields each row as a JavaScript object keyed by column name, and a `for...of` loop iterates it.
+
+#### Members
+
+A cursor has these members:
+
+| Member | Returns |
+| --- | --- |
+| `next()` | The next row, in the shape of an iterator result |
+| `toArray()` | The remaining rows. A second call returns `[]` |
+| `one()` | The only row |
+| `raw()` | An iterator of rows as arrays. It shares its position with `next()` |
+| `columnNames` | The column names |
+| `rowsRead` | The number of rows that the query read |
+| `rowsWritten` | The number of rows that the query wrote |
+
+`one()` throws unless the query returned exactly one row. The message is `Expected exactly one result from SQL query, but got no results`, or the same text ending in `but got multiple results`.
+
+### Prepare
+
+`sql.prepare(query)` returns a plain function. Call that function with the bindings, and it runs `query` and returns a cursor.
+
+### Database size
+
+`sql.databaseSize` is the size of the database in bytes. For example, it reads `40960` after the object creates one table.
+
+### Refused statements
+
+Azion Runtime refuses the statements and names in this table. A refused statement throws an `Error` whose message starts with `SQL error: `. Most messages hold `not authorized` or `authorization denied`.
+
+| Refused | Detail |
+| --- | --- |
+| `BEGIN`, `COMMIT`, `SAVEPOINT` | Group statements with `ctx.storage.transactionSync()` |
+| `ATTACH`, `DETACH`, `VACUUM` | `VACUUM` fails with `authorization denied` |
+| Temporary tables, indexes, triggers, and views | Create them as regular objects of the database |
+| `load_extension`, `sqlite_version`, `sqlite_source_id` | The message names the function, such as `not authorized to use function: load_extension` |
+| Virtual tables other than `fts5` and `fts5vocab` | Full-text search with `fts5` works |
+| Names that start with `_azion_` or `_cf_`, in any case | Reserved. For a `_cf_` name, the message holds `not authorized` |
+| Names that start with `sqlite_` | The message is `object name reserved for internal use`, followed by the name |
+| A pragma outside the allowed list | `PRAGMA journal_mode =` and `PRAGMA user_version =` are refused |
+
+The allowed pragmas are `data_version`, `table_list`, `schema_version`, `case_sensitive_like`, `foreign_keys`, `defer_foreign_keys`, `ignore_check_constraints`, `legacy_alter_table`, `recursive_triggers`, `reverse_unordered_selects`, `table_info`, `table_xinfo`, `foreign_key_list`, `index_info`, `index_list`, `index_xinfo`, `foreign_key_check`, `quick_check`, and `optimize`.
+
+JSON functions such as `json_extract` are available. The math function `sqrt()` is not: it fails with `no such function: sqrt`. The size bounds of a statement are listed in [Durable Objects limits](/en/documentation/platform/durable-objects/limits/).
+
+---
+
+## Stub
+
+A stub is the value that sends calls to one object. `namespace.get(id)` and `namespace.getByName(name)` return one, and neither calls the object. A function or an `RpcTarget` in an RPC value also arrives as a stub.
+
+### Members
+
+A stub has two properties, the `fetch` method, and one method for each RPC call:
+
+| Member | Signature | What it is |
+| --- | --- | --- |
+| `id` | `id` | The ID of the object |
+| `name` | `name` | The name of the object, or `undefined` |
+| `fetch` | `fetch(input, init)` | Sends an HTTP request to the object |
+| Any other name | `method(...args)` | Calls the RPC method of that name |
+
+A property that the stub itself has, such as `toString`, returns that value. Any other string property is an RPC method, including a name that the class does not define. `stub.then` is `undefined`, so `await stub` gives the stub back.
+
+### Fetch
+
+`stub.fetch(input, init)` builds `new Request(input, init)` and sends it to the `fetch` method of the object. It resolves to a `Response` with the status, the headers, and the body that the object returned.
+
+This Function passes the incoming request to an object, which reads `request.metadata` and keeps the last city in a field:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    const stub = env.LOCATION.getByName("A");
+    const response = await stub.fetch(request);
+    return new Response(await response.text());
+  },
+};
+
+export class Location extends DurableObject {
+  async fetch(request) {
+    const previous = this.location ?? "none";
+    this.location = request.metadata?.geoip_city ?? "unknown";
+    return new Response(
+      `Previous location ${previous}, new location ${this.location}`
+    );
+  }
+}
+```
+
+These rules apply to the request and to the response:
+
+- **URL.** `input` is a `Request` or an absolute URL. A relative URL throws, for example `TypeError: Invalid URL: '/echo?x=1'`.
+- **Metadata.** `request.metadata` reaches the object only when the caller passes a `Request` that has it, such as the incoming request. It holds fields such as `geoip_city`, `remote_addr`, and `request_id`.
+- **Copies.** A copy made with `new Request(url, request)` loses the metadata, and so does a URL string. In both cases, `request.metadata` is `undefined` in the object.
+- **Status.** The status comes back unchanged, including `204`, `302`, and `500`. Azion does not follow a `302`.
+- **Body.** A streamed body arrives as a `ReadableStream`. Statuses `101`, `103`, `204`, `205`, and `304` have no body.
+- **Signal.** An abort of the caller's signal aborts `request.signal` in the object. If the signal aborted before the call, `stub.fetch()` rejects with `signal.reason` and sends nothing.
+
+### RPC calls
+
+`await stub.method(...args)` runs the method of that name in the object and returns its result. The class must extend `DurableObject`. The arguments and the result are values that cross RPC, per [Types that cross RPC](#types-that-cross-rpc).
+
+This Function calls `join()`, which returns an `RpcTarget`, and then calls `greet()` on the result before it awaits it:
+
+```javascript
+import { DurableObject, RpcTarget } from "azion:durable_objects";
+
+export class Session extends RpcTarget {
+  constructor(room, userName) {
+    super();
+    this.room = room;
+    this.userName = userName;
+  }
+
+  async greet() {
+    return this.room.greet(this.userName);
+  }
+}
+
+export class Room extends DurableObject {
+  async join(userName) {
+    return new Session(this, userName);
+  }
+
+  async greet(userName) {
+    return `Hello, ${userName}!`;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const stub = env.ROOMS.getByName("lobby");
+    const session = stub.join("world");
+    const greeting = await session.greet();
+    (await session)[Symbol.dispose]?.();
+    return new Response(greeting);
+  },
+};
+```
+
+A call on a result that the code did not await, such as `session.greet()`, is valid. Azion sends the second call after the first result arrives, so the chain saves an `await` in the code and not a round trip.
+
+### Errors from the object
+
+An error that a method throws reaches the caller with the same `name` and `message`, and with `error.remote` set to `true`. A custom property such as `code` crosses too.
+
+`error.remote` is also `true` on some errors that no method throws, and it is not set on others:
+
+| Error in the caller | `error.remote` |
+| --- | --- |
+| An error that a method throws | `true` |
+| The `TypeError` for a missing method or a `#private` method | `true` |
+| The `TypeError` for a class that does not extend `DurableObject` | `true` |
+| The `DataCloneError` for a `Response` with a streaming body that a method returns | `true` |
+| The `DataCloneError` for a `Blob` or a `URL` in an argument | Not set |
+| The `Error` with `code` set to `DO_UNKNOWN_CLASS` | Not set |
+| The `Error` for a call on a disposed stub | Not set |
+| The rejection of `stub.fetch()` | Not set |
+| The rejection of a call after `ctx.abort()` | Not set |
+
+The `stub.fetch()` row holds for a `fetch` method that throws and for a class with no `fetch` method.
+
+After `ctx.abort()` in the object, a stub that got the abort rejects every later call with the same reason. Get a new stub from the namespace.
+
+### Dup and dispose
+
+`dup()` and `[Symbol.dispose]()` exist only on a stub that comes back from RPC. Such a stub is a returned function, `RpcTarget`, or `RpcStub`. `dup()` adds a reference to the stub, and `[Symbol.dispose]()` disposes of the stub. A call on a disposed stub throws `Error: RPC stub used after being disposed.`
+
+Four rules decide when a stub is disposed of:
+
+- A stub passed in a call moves. Azion disposes of the sender's stub unless the sender called `dup()` first.
+- A result that carries stubs gets a `[Symbol.dispose]()` that disposes of all of them.
+- The object disposes of the stubs that it got as arguments when the call ends.
+- Azion disposes of a returned stub when the request ends, if the code did not.
+
+---
+
+## Types that cross RPC
+
+A value crosses RPC when Azion can send it as an argument or as a result of an RPC method. Plain data crosses by value, and functions and `RpcTarget` objects cross by reference, as stubs.
+
+| Value | How it crosses |
+| --- | --- |
+| string, number, `bigint`, `null`, `undefined`, and nested JavaScript objects | By value |
+| `Date`, `Map`, `Set`, `RegExp`, typed arrays, and values with cycles | By value |
+| An `Error` returned as a value | By value |
+| `Headers` | By value |
+| A `Request` with a buffered body | By value: the URL, the method, and the body arrive |
+| A `Response` with a buffered body | By value: the status and the body arrive |
+| A function or an `RpcTarget`, also inside objects and arrays | As a stub |
+| A stub from `namespace.get()` | As a stub for the same object |
+| A stub that came back from RPC | It moves to the receiver |
+| `AbortSignal` | As a live reference |
+
+These values do not cross. Each one throws a `DataCloneError`:
+
+| Value | Message |
+| --- | --- |
+| `Blob`, `File` | `Blob cannot cross Durable Object RPC yet.` |
+| A `Request` or `Response` with a streaming body | `A Response with a streaming body cannot cross Durable Object RPC yet.` |
+| A `Response` with status `0` or `101` | `A Response with status <n> cannot cross Durable Object RPC.` |
+| `URL` and the other built-in classes | `Could not serialize object of type "URL".` |
+| A `Proxy` that is not a plain JavaScript object or an `RpcTarget` | `Proxy could not be serialized because it is not a valid RPC receiver type.` |
+
+For a `Blob`, send the bytes as a `Uint8Array`, or use `stub.fetch()`. For a streaming body, read it first, for example with `arrayBuffer()`. The message for a `Request` reads `A Request with a streaming body`, and the message for a built-in class names the class.
+
+---
+
+## WebSocket connections
+
+A Durable Object accepts a WebSocket connection when its `fetch` method returns a `101` response that carries one end of a `WebSocketPair`. The Function sends the upgrade request with `stub.fetch(request)` and returns the `101` response that it gets back. The request must have the `Upgrade: websocket` and `Sec-WebSocket-Key` headers. For the WebSocket API outside an object, refer to [WebSocket](/en/documentation/devtools/runtime/api-reference/websocket/).
+
+This object accepts each socket as hibernatable, keeps one ID for each socket in an attachment, and sends each message to every socket:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected Upgrade: websocket", { status: 426 });
+    }
+    const stub = env.WEBSOCKET_HIBERNATION_SERVER.getByName("foo");
+    return stub.fetch(request);
+  },
+};
+
+export class WebSocketHibernationServer extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sessions = new Map();
+    this.ctx.getWebSockets().forEach((ws) => {
+      const attachment = ws.deserializeAttachment();
+      if (attachment) {
+        this.sessions.set(ws, { ...attachment });
+      }
+    });
+    const pair = new WebSocketRequestResponsePair("ping", "pong");
+    this.ctx.setWebSocketAutoResponse(pair);
+  }
+
+  async fetch(request) {
+    const webSocketPair = new WebSocketPair();
+    const [client, server] = Object.values(webSocketPair);
+    this.ctx.acceptWebSocket(server);
+
+    const id = crypto.randomUUID();
+    server.serializeAttachment({ id });
+    this.sessions.set(server, { id });
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, message) {
+    const session = this.sessions.get(ws);
+    this.sessions.forEach((_, connectedWs) => {
+      connectedWs.send(`${session.id} says ${message}`);
+    });
+  }
+
+  async webSocketClose(ws, code, reason, wasClean) {
+    this.sessions.delete(ws);
+  }
+}
+```
+
+An object accepts the server end of a pair in one of two ways:
+
+| Call | Events arrive through | The instance |
+| --- | --- | --- |
+| `server.accept()` | `server.addEventListener()` | Stays in memory while the socket is open |
+| `ctx.acceptWebSocket(server, tags)` | The WebSocket handlers of the class | Can be discarded while the socket stays open |
+
+### WebSocket pair
+
+`WebSocketPair` is a global. `new WebSocketPair()` returns two connected sockets: key `0` is the client end and key `1` is the server end. `Object.values(pair)` gives `[client, server]`. A call without `new` throws `TypeError: Failed to construct 'WebSocketPair': Please use the 'new' operator.`
+
+On both ends, `readyState` starts at `1`, `url` is `null`, and `protocol` and `extensions` are empty strings.
+
+### Response with a WebSocket
+
+`new Response(null, { status: 101, webSocket: client })` is the response that hands the client end to the caller. `response.webSocket` returns the socket, or `null`. The Function must return this response to the client.
+
+When the original request is not a WebSocket upgrade, `stub.fetch()` still resolves with status `101` and an empty body, and no error. Check the `Upgrade` header in the Function before it calls the object.
+
+### Socket methods
+
+A socket of a pair has these members:
+
+| Member | Signature | What it does |
+| --- | --- | --- |
+| `accept` | `accept()` | Accepts the socket with event listeners |
+| `send` | `send(data)` | Sends a string, an `ArrayBuffer`, or a view |
+| `close` | `close(code, reason)` | Closes the socket |
+| `addEventListener` | `addEventListener(type, listener)` | Listens for `message`, `close`, or `error` |
+| `binaryType` | `binaryType` | Holds `"arraybuffer"`, the default, or `"blob"` |
+| `serializeAttachment` | `serializeAttachment(value)` | Stores a value with the socket |
+| `deserializeAttachment` | `deserializeAttachment()` | Returns the stored value, or `undefined` |
+
+`send()` works only on an accepted, open socket. Before `accept()` or `ctx.acceptWebSocket()`, it throws `TypeError: You must call one of accept() or state.acceptWebSocket() on this WebSocket before sending messages.` On a closed socket, it throws `InvalidStateError: WebSocket is not open`.
+
+A binary message reaches the object as an `ArrayBuffer`. On a socket accepted with `accept()`, a close with no close handshake fires `error` with the message `WebSocket closed abnormally`, and then `close`.
+
+### Close codes
+
+`close(code, reason)` closes the socket with a code and a reason. The default code is `1000`, and the default reason is an empty string. The code decides what the call does:
+
+| Code | Result |
+| --- | --- |
+| `1000` | Accepted. The client receives the same code |
+| `1001`, `1002`, `1003` | Accepted. The client receives the same code |
+| `1007` to `1012` | Accepted. The client receives the same code |
+| `3000` to `4999` | Accepted. The client receives the same code |
+| `1005`, `1006`, `1015`, `5000` | The call throws `InvalidAccessError` |
+| `2999` | No error. The client receives an abnormal close, code `1006` |
+
+The message of the `InvalidAccessError` names the code, such as `Invalid WebSocket close code: 1005.`
+
+A reason holds at most 123 UTF-8 bytes. A longer reason throws `SyntaxError: WebSocket close reason must not exceed 123 bytes`.
+
+When the client closes a hibernatable socket with a close handshake, Azion answers with the same code and reason. A `webSocketClose` handler therefore needs no `close()` call. `close()` does not check `readyState`, so a call from that handler does not throw.
+
+### Hibernatable sockets
+
+`ctx.acceptWebSocket(ws, tags)` accepts the server end of a pair as a hibernatable socket. A hibernatable socket stays open while Azion discards the instance of the object. `tags` is an optional array of labels, and Azion converts each one with `String()`. A later `fetch` can accept the same socket again, which changes its tags.
+
+Call `acceptWebSocket()` inside `fetch`, and return the client end in the `101` response of that call. Azion drops the socket when the call ends in three cases:
+
+- No `101` response returns the socket.
+- The code accepts the socket inside an RPC method.
+- The code accepts the socket in `waitUntil`, after `fetch` returns.
+
+`ctx.getWebSockets(tag)` returns the hibernatable sockets of the object that have that tag. With no tag, or with `null`, it returns all of them. Call it in the constructor to rebuild the state of each socket. When a message arrives after Azion discarded the instance, Azion creates a new instance and runs the constructor first.
+
+### Attachments
+
+`ws.serializeAttachment(value)` stores a structured clone of `value` with the socket. `ws.deserializeAttachment()` returns it, also in a new instance of the object. It returns `undefined` when the socket has no attachment.
+
+An attachment holds at most 16,384 bytes. A larger value throws an `Error` whose message starts with `A WebSocket 'attachment' cannot be larger than 16384 bytes.` A value that holds a built-in class, such as `URL`, throws `DataCloneError`.
+
+### Auto-responses
+
+`WebSocketRequestResponsePair` is a global that holds a request string and a response string. `new WebSocketRequestResponsePair("ping", "pong")` answers the text frame `ping` with `pong`. Each side holds at most 2048 UTF-8 bytes.
+
+`ctx.setWebSocketAutoResponse(pair)` sets one pair for the object. Azion then answers a text frame that matches the request exactly, on a hibernatable socket, without a call to the object. The answer does not create an instance. `null` or `undefined` clears the pair.
+
+#### Members
+
+Two members of `ctx` read the auto-response:
+
+| Member | Returns |
+| --- | --- |
+| `ctx.getWebSocketAutoResponse()` | The pair, with its `request` and `response` properties, or `null` |
+| `ctx.getWebSocketAutoResponseTimestamp(ws)` | A `Date` with the time of the last auto-response on `ws`, or `null` |
+
+`setWebSocketAutoResponse()` throws in two cases:
+
+| Message | Cause |
+| --- | --- |
+| `RangeError: Request cannot be larger than 2048 bytes. A request of size 2049 was provided.` | A side is over 2048 bytes, here the request with 2049 |
+| `TypeError: Failed to execute 'setWebSocketAutoResponse' on 'DurableObjectState': parameter 1 is not of type 'WebSocketRequestResponsePair'.` | The argument is not a pair, `null`, or `undefined` |
+
+For the response side, the `RangeError` message reads `Response` and `response`.
+
+---
+
+## Instance lifetime
+
+An instance is the JavaScript instance of the class that runs the events of an object while the object is in memory. After 60 seconds with no events, Azion can discard the instance of an object.
+
+The next event creates a new instance and runs the constructor again. Fields in memory are lost. Stored data is kept.
+
+For example, a class counts its calls in a field and in storage. Two calls 19 seconds apart reach the same instance, and the field reads 2. A call after a long idle period reaches a new instance: the field reads 1, and the stored count reads 3.
+
+Use the fields of the instance as a cache, and keep the data in `ctx.storage`. Load the fields in the constructor, inside `ctx.blockConcurrencyWhile()`, and write each change to storage in the method that makes it.
+
+Four more facts follow from the lifetime of an instance:
+
+- **Hibernatable sockets stay open.** `ctx.getWebSockets()` returns them in the new instance, and `ws.deserializeAttachment()` returns each attachment.
+- **A socket accepted with `accept()` keeps the instance.** The instance stays in memory while that socket is open.
+- **The code can discard the instance.** `ctx.abort()` does it on purpose, and a `ctx.blockConcurrencyWhile()` callback that throws does it too.
+- **A stub that the object returned stops working.** After Azion discards the instance, a call on that stub rejects with a message that starts with `RPC stub is broken`. Call the object again through the namespace.
+
+---
+
+## Names that are not available
+
+These names are not available in the Durable Objects API. Each row states what the code gets when it uses the name.
+
+| Name | What happens |
+| --- | --- |
+| `namespace.jurisdiction(value)`, with a value other than `null` or `undefined` | Throws `Error: Jurisdiction restrictions are not implemented` |
+| The `jurisdiction` option of `newUniqueId()` | Throws the same `Error` |
+| `id.jurisdiction` | Is always `undefined` |
+| The `locationHint` option of `namespace.get()` | Has no effect. The call works |
+| `namespace.getExisting` | Is `undefined` |
+| `ctx.getTags()` | Throws `TypeError: this.ctx.getTags is not a function` |
+| `ctx.props`, `ctx.exports`, `ctx.container` | Are `undefined` |
+| `ctx.setHibernatableWebSocketEventTimeout`, `ctx.getHibernatableWebSocketEventTimeout` | Are `undefined` |
+| `ctx.storage.getCurrentBookmark`, `ctx.storage.getBookmarkForTime`, `ctx.storage.onNextSessionRestoreBookmark` | Are `undefined` |
+| The storage options `allowConcurrency`, `noCache`, and `allowUnconfirmed` | Have no effect, and no error |
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Durable Objects limits" href="/en/documentation/platform/durable-objects/limits/">The size and count bounds that the methods on this page apply.</DocItem>
+  <DocItem title="Troubleshoot Durable Objects" href="/en/documentation/platform/durable-objects/troubleshooting/">Each error message a Function can receive, with its cause and its fix.</DocItem>
+  <DocItem title="Call a Durable Object with RPC or fetch" href="/en/documentation/guides/application-development/functions-and-runtime/call-a-durable-object-with-rpc-or-fetch/">The steps that put a stub to work inside a Function.</DocItem>
+  <DocItem title="Run a WebSocket server in a Durable Object" href="/en/documentation/guides/application-development/functions-and-runtime/run-a-websocket-server-in-a-durable-object/">The steps that accept WebSocket connections in an object.</DocItem>
+  <DocItem title="WebSocket" href="/en/documentation/devtools/runtime/api-reference/websocket/">The WebSocket API of Azion Runtime, for a Function that accepts a connection outside a Durable Object.</DocItem>
+</ItemList>
+</FrameBox>

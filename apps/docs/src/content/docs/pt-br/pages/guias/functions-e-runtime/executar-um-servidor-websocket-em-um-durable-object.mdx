@@ -1,0 +1,232 @@
+---
+title: Execute um servidor WebSocket em um Durable Object
+description: >-
+  Aceite conexões WebSocket em um Durable Object com event listeners ou com
+  hibernação, mantenha o estado de cada socket e feche um socket com um código
+  válido.
+meta_tags: 'durable objects, websocket, websocket server, hibernation, hibernatable websocket, acceptWebSocket, WebSocketPair, attachment, auto-response, close code, azion:durable_objects'
+namespace: docs_guides_run_a_websocket_server_in_a_durable_object
+permalink: /documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/executar-um-servidor-websocket-em-um-durable-object/
+---
+
+import DocCardGroup from '@aziontech/webkit/doc-card-group'
+import DocCard from '@aziontech/webkit/doc-card'
+
+Você aceita conexões WebSocket em um Durable Object a partir do código de uma [Function](/pt-br/documentacao/plataforma/functions/), com event listeners ou com hibernação. Toda conexão que a Function envia a um mesmo objeto de [Durable Objects](/pt-br/documentacao/plataforma/durable-objects/) é um socket desse objeto. Por isso, o objeto pode enviar uma mensagem a todos eles.
+
+Esta página usa os termos binding, stub, instância e evento. Para as definições desses termos, consulte [Glossário](/pt-br/documentacao/plataforma/durable-objects/glossario/).
+
+---
+
+## Pré-requisitos
+
+- Um binding para a classe do exemplo de que você faz o deploy. O primeiro exemplo precisa da chave `WEBSOCKET_SERVER` com o valor `durable-object:WebSocketServer`. O segundo exemplo precisa da chave `WEBSOCKET_HIBERNATION_SERVER` com o valor `durable-object:WebSocketHibernationServer`. Para criar um binding, consulte [Vincule uma classe de Durable Object a uma Function](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/vincular-uma-classe-de-durable-object-a-uma-function/).
+- Um cliente WebSocket que se conecta ao domínio que serve a sua Function.
+
+Cada exemplo desta página é o código completo de uma Function. Ele contém o handler que a Function exporta e a classe do objeto.
+
+---
+
+## Escolha entre event listeners e hibernação
+
+Um objeto aceita um socket de uma de duas formas. A escolha decide por quanto tempo a instância do objeto permanece em memória.
+
+Após 60 segundos sem eventos, a Azion pode descartar a instância de um objeto. O próximo evento cria uma nova instância e executa o construtor de novo: os campos em memória são perdidos, e os dados armazenados são mantidos.
+
+| Chamada no objeto | A instância | Use quando |
+| --- | --- | --- |
+| `server.accept()` | Permanece em memória enquanto o socket está aberto | O objeto está ocupado enquanto os seus sockets estão abertos |
+| `this.ctx.acceptWebSocket(server)` | Pode ser descartada enquanto o socket permanece aberto | As conexões ficam ociosas por muito tempo |
+
+Com hibernação, o socket permanece aberto enquanto a Azion descarta a instância ociosa. Uma mensagem nesse socket cria uma nova instância, que lê o estado de cada socket a partir de um valor armazenado com o socket. Para mais informações, consulte [Tempo de vida da instância](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#tempo-de-vida-da-instancia).
+
+Nos dois casos, o handler da Function envia a requisição de upgrade ao objeto com `stub.fetch(request)`. O handler retorna a resposta `101` que recebe de volta. A requisição precisa levar os headers `Upgrade: websocket` e `Sec-WebSocket-Key`.
+
+---
+
+## Execute um servidor com event listeners
+
+`server.accept()` aceita um socket na instância que está em memória, e cada evento do socket chega a um listener. A instância permanece em memória enquanto o socket está aberto, então um campo da classe pode guardar o estado de todas as conexões.
+
+Para aceitar uma conexão com `accept()`:
+
+1. No handler da Function, verifique se a requisição tem o header `Upgrade: websocket`.
+2. Retorne o resultado de `stub.fetch(request)`, que é a resposta `101` do objeto.
+3. No método `fetch` da classe, crie um par de sockets com `new WebSocketPair()`. `Object.values(pair)` fornece a ponta do cliente e a ponta do servidor, nessa ordem.
+4. Chame `server.accept()`.
+5. Adicione um listener com `server.addEventListener()` para cada evento que o objeto trata: `message`, `close` ou `error`. O exemplo trata `message` e `close`.
+6. Retorne `new Response(null, { status: 101, webSocket: client })`.
+
+Chame `server.accept()` antes do primeiro `server.send()`. Caso contrário, `send()` lança este erro:
+
+```text
+TypeError: You must call one of accept() or state.acceptWebSocket() on this WebSocket before sending messages.
+```
+
+Esta Function envia cada conexão ao objeto chamado `foo`, e o objeto envia cada mensagem a todos os sockets abertos:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected Upgrade: websocket", { status: 426 });
+    }
+    const id = env.WEBSOCKET_SERVER.idFromName("foo");
+    const stub = env.WEBSOCKET_SERVER.get(id);
+    return stub.fetch(request);
+  },
+};
+
+export class WebSocketServer extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sessions = new Map();
+  }
+
+  async fetch(request) {
+    const webSocketPair = new WebSocketPair();
+    const [client, server] = Object.values(webSocketPair);
+    server.accept();
+
+    const id = crypto.randomUUID();
+    this.sessions.set(server, { id });
+
+    server.addEventListener("message", (event) => {
+      this.sessions.forEach((_, session) => {
+        session.send(`${id} says ${event.data}`);
+      });
+    });
+
+    server.addEventListener("close", () => {
+      this.sessions.delete(server);
+      server.close(1000, "Durable Object is closing WebSocket");
+    });
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+}
+```
+
+No listener `message`, `event.data` é uma string para uma mensagem de texto e um `ArrayBuffer` para uma mensagem binária.
+
+Faça o deploy da Function e, depois, conecte dois clientes WebSocket ao domínio que a serve. Cada conexão recebe a resposta `101`. Uma mensagem de texto de um cliente chega aos dois clientes como `<id> says <message>`. `<id>` é o ID que o objeto deu ao socket de quem enviou a mensagem. Uma requisição sem o header `Upgrade: websocket` recebe o status `426` e o corpo `Expected Upgrade: websocket`.
+
+---
+
+## Execute um servidor com hibernação
+
+`this.ctx.acceptWebSocket(server)` aceita um socket como um WebSocket hibernável, e cada evento do socket chega a um método da classe. O socket permanece aberto enquanto a Azion descarta a instância ociosa, então o objeto guarda o estado de cada socket em um attachment. Um attachment é um valor que o objeto armazena com um socket.
+
+Para aceitar uma conexão com hibernação:
+
+1. No handler da Function, verifique se a requisição tem o header `Upgrade: websocket`.
+2. Retorne o resultado de `stub.fetch(request)`, que é a resposta `101` do objeto.
+3. No método `fetch` da classe, crie um par de sockets com `new WebSocketPair()`. `Object.values(pair)` fornece a ponta do cliente e a ponta do servidor, nessa ordem.
+4. Na mesma chamada `fetch`, chame `this.ctx.acceptWebSocket(server)`.
+5. Armazene o estado do socket com `server.serializeAttachment(value)`. Um attachment contém no máximo 16.384 bytes.
+6. Retorne `new Response(null, { status: 101, webSocket: client })`.
+7. Adicione o método `webSocketMessage(ws, message)` à classe. `message` é uma string para uma mensagem de texto e um `ArrayBuffer` para uma mensagem binária.
+8. Adicione o método `webSocketClose(ws, code, reason, wasClean)` à classe.
+9. (Opcional) Adicione o método `webSocketError(ws, error)`. Com esse método, um fechamento que não é limpo chama apenas `webSocketError()`.
+10. No construtor, obtenha os sockets abertos com `this.ctx.getWebSockets()` e leia cada attachment com `ws.deserializeAttachment()`.
+11. (Opcional) No construtor, passe um `WebSocketRequestResponsePair` para `this.ctx.setWebSocketAutoResponse()`.
+
+Uma mensagem que chega depois que a Azion descartou a instância cria uma nova instância, que executa o construtor antes de `webSocketMessage()`. Por isso, o construtor é onde o objeto lê de novo os sockets e os attachments deles.
+
+Com o par da etapa 11, a Azion responde a uma mensagem de texto que é exatamente igual ao texto de requisição. A resposta não precisa de uma chamada ao objeto. Cada lado do par contém no máximo 2048 bytes em UTF-8.
+
+Esta Function envia cada conexão ao objeto chamado `foo`. O objeto guarda um ID para cada socket em um attachment, envia cada mensagem a todos os sockets abertos e responde `pong` a `ping`:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected Upgrade: websocket", { status: 426 });
+    }
+    const stub = env.WEBSOCKET_HIBERNATION_SERVER.getByName("foo");
+    return stub.fetch(request);
+  },
+};
+
+export class WebSocketHibernationServer extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sessions = new Map();
+    this.ctx.getWebSockets().forEach((ws) => {
+      const attachment = ws.deserializeAttachment();
+      if (attachment) {
+        this.sessions.set(ws, { ...attachment });
+      }
+    });
+    const pair = new WebSocketRequestResponsePair("ping", "pong");
+    this.ctx.setWebSocketAutoResponse(pair);
+  }
+
+  async fetch(request) {
+    const webSocketPair = new WebSocketPair();
+    const [client, server] = Object.values(webSocketPair);
+    this.ctx.acceptWebSocket(server);
+
+    const id = crypto.randomUUID();
+    server.serializeAttachment({ id });
+    this.sessions.set(server, { id });
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, message) {
+    const session = this.sessions.get(ws);
+    this.sessions.forEach((_, connectedWs) => {
+      connectedWs.send(`${session.id} says ${message}`);
+    });
+  }
+
+  async webSocketClose(ws, code, reason, wasClean) {
+    this.sessions.delete(ws);
+  }
+}
+```
+
+Faça o deploy da Function e, depois, conecte dois clientes WebSocket ao domínio que a serve. Uma mensagem de texto de um cliente chega aos dois clientes como `<id> says <message>`, e um cliente que envia `ping` recebe `pong`.
+
+Para confirmar que os sockets sobrevivem à instância, não envie mensagens em nenhuma das conexões por 100 segundos. Depois, envie `ping` e uma mensagem de texto de um cliente. Se a Azion descartou a instância nesse intervalo, espere estes resultados:
+
+- Os dois sockets continuam abertos.
+- O cliente recebe `pong` antes que qualquer método da classe seja executado.
+- A mensagem chega a uma nova instância, e `getWebSockets()` retorna os dois sockets no construtor dela.
+- O construtor lê os dois attachments, então cada mensagem carrega o mesmo `<id>` de antes.
+
+Para agrupar os sockets de um objeto, passe um array de tags como segundo argumento: `this.ctx.acceptWebSocket(server, ["alice"])`. Depois disso, `this.ctx.getWebSockets("alice")` retorna apenas os sockets que carregam essa tag. `ctx.getTags()` não está disponível. Para mais informações, consulte [Nomes que não estão disponíveis](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#nomes-que-nao-estao-disponiveis).
+
+---
+
+## Feche um socket
+
+`close(code, reason)` fecha um socket a partir do objeto, e o cliente recebe o código e o motivo que a chamada passa.
+
+Para fechar um socket a partir do objeto, chame `close()` na ponta do servidor com um código que a chamada aceita. Por exemplo, `ws.close(1000, "session ended")` fecha o socket com o código `1000`.
+
+O código e o motivo decidem se a chamada é bem-sucedida:
+
+- **Códigos aceitos.** `1000`, `1001`, `1002`, `1003`, `1007` a `1012` e `3000` a `4999`. O cliente recebe o mesmo código.
+- **Códigos recusados.** `1005`, `1006`, `1015` e `5000`. A chamada lança `InvalidAccessError: Invalid WebSocket close code: <code>.`, em que `<code>` é o código que a chamada passou.
+- **Motivo.** Um motivo com mais de 123 bytes em UTF-8 lança `SyntaxError: WebSocket close reason must not exceed 123 bytes`.
+
+Quando o cliente fecha um socket hibernável com um handshake de fechamento, a Azion responde ao cliente com o mesmo código e o mesmo motivo. Não envie o código de volta a partir de `webSocketClose()`. Use `webSocketClose()` para remover o estado do socket, como faz o exemplo de hibernação.
+
+Com `accept()`, uma chamada `close()` no listener `close` responde ao cliente com o código e o motivo dessa chamada. O cliente do primeiro exemplo desta página recebe `1000` e `Durable Object is closing WebSocket`.
+
+Para os outros limites das conexões WebSocket de um objeto, consulte [Limites de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/limites/).
+
+---
+
+## Próximos passos
+
+<DocCardGroup cols={2}>
+  <DocCard title="Crie uma sala de chat com Durable Objects" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/criar-uma-sala-de-chat-com-durable-objects/" label="Um tutorial que cria uma sala de chat sobre as conexões WebSocket de um Durable Object." />
+  <DocCard title="Durable Objects API" href="/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#conexoes-websocket" label="Cada membro de um socket, o resultado de cada código de fechamento e os casos em que a Azion descarta um socket." />
+</DocCardGroup>
