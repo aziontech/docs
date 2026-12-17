@@ -1,0 +1,200 @@
+---
+title: Conexões WebSocket
+description: >-
+  Consulte como um Durable Object aceita conexões WebSocket, os handlers do
+  socket hibernável, tags, attachments, respostas automáticas e códigos de fechamento.
+meta_tags: 'durable objects, websocket, websocket connections, hibernatable websocket, acceptWebSocket, getWebSockets, websocket tags, attachment, auto-response, close code, close reason'
+namespace: documentation_products_durable_objects_websocket_connections
+permalink: /documentacao/plataforma/durable-objects/conexoes-websocket/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Conexões WebSocket são uma feature de [Durable Objects](/pt-br/documentacao/plataforma/durable-objects/) que permite que um único Durable Object mantenha a ponta servidor de muitas conexões WebSocket. Uma [Function](/pt-br/documentacao/plataforma/functions/) passa cada requisição de upgrade ao objeto, e o objeto aceita o socket. Toda conexão que chega a um objeto é um socket desse objeto, então o objeto pode enviar uma mensagem a todas elas. Uma sala de chat funciona assim.
+
+Um objeto aceita um socket de uma de duas formas, e a escolha decide se a instância do objeto permanece em memória. Com `accept()`, a instância permanece em memória enquanto o socket está aberto. Com `ctx.acceptWebSocket()`, o socket é hibernável: ele continua aberto enquanto a Azion descarta a instância ociosa, e uma mensagem no socket cria uma nova instância.
+
+Esta página usa os termos stub, instância e evento como o [Glossário](/pt-br/documentacao/plataforma/durable-objects/glossario/) os define. Para aceitar uma conexão passo a passo, consulte [Execute um servidor WebSocket em um Durable Object](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/executar-um-servidor-websocket-em-um-durable-object/). Para a assinatura de cada método, consulte [Durable Objects API](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#conexoes-websocket).
+
+:::note[nota]
+Conexões WebSocket de um Durable Object não estão disponíveis na API v6. Elas estão disponíveis na API v4.
+:::
+
+---
+
+## Caminho da conexão
+
+Uma conexão WebSocket chega a um objeto por meio da Function. A Function passa a requisição de upgrade com `stub.fetch(request)` e retorna a resposta `101` que recebe de volta.
+
+As setas contínuas carregam a requisição, as setas pontilhadas carregam a resposta e as setas grossas carregam as mensagens do socket aberto. Cada rótulo começa com o número da etapa correspondente na lista a seguir.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Cliente"])
+  Function["Function"]
+  Object["Durable Object"]
+  Client -->|"1. requisição de upgrade"| Function
+  Function -->|"2. stub.fetch(request)"| Object
+  Object -.->|"3. 101 com a ponta cliente"| Function
+  Function -.->|"4. 101"| Client
+  Client ==>|"5. mensagens"| Object
+  Object ==>|"5. mensagens"| Client
+```
+
+1. O cliente envia uma requisição com os headers `Upgrade: websocket` e `Sec-WebSocket-Key` para o domínio que serve a Function.
+2. A Function obtém um stub para o objeto e passa a requisição recebida com `stub.fetch(request)`.
+3. No método `fetch`, o objeto cria um `WebSocketPair`, aceita a ponta servidor e retorna `new Response(null, { status: 101, webSocket: client })`.
+4. A Function retorna essa resposta `101` ao cliente, e o upgrade é concluído.
+5. As mensagens fluem nas duas direções entre o cliente e a ponta servidor que o objeto mantém.
+
+Verifique o header `Upgrade` na Function antes que ela chame o objeto, e responda `426` quando a requisição não for um upgrade de WebSocket. Para uma requisição assim, `stub.fetch()` ainda resolve com o status `101`, um corpo vazio e nenhum erro. Quando a Function passa esse `101` a um cliente que não pediu um WebSocket, o cliente recebe um `500` vazio.
+
+---
+
+## Event listeners e hibernação
+
+Um objeto aceita a ponta servidor de um `WebSocketPair` com `server.accept()` ou com `ctx.acceptWebSocket(server, tags)`. A primeira chamada envia os eventos do socket a listeners, e a segunda torna o socket hibernável.
+
+| Chamada | Os eventos chegam por meio de | A instância |
+| --- | --- | --- |
+| `server.accept()` | Listeners adicionados com `server.addEventListener()` | Permanece em memória enquanto o socket está aberto |
+| `ctx.acceptWebSocket(server, tags)` | Os métodos de handler de WebSocket da classe | Pode ser descartada enquanto o socket continua aberto |
+
+Após 60 segundos sem eventos, a Azion pode descartar a instância de um objeto. O próximo evento cria uma nova instância e executa o construtor de novo. Os campos em memória são perdidos, e os dados armazenados são mantidos. Para mais informações, consulte [Tempo de vida da instância](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#tempo-de-vida-da-instancia).
+
+Um socket aceito com `accept()` mantém a instância em memória, então um campo da classe pode guardar o estado de todas as conexões. Com um socket hibernável, o objeto mantém o estado de cada socket em um attachment, que o construtor da nova instância lê. Use `accept()` quando o objeto estiver ocupado enquanto os seus sockets estão abertos. Quando as conexões ficam ociosas por muito tempo, use `ctx.acceptWebSocket()`.
+
+Por exemplo, dois clientes se conectam a um objeto por meio de sockets hibernáveis e não enviam nada por 100 segundos. Quando a Azion descarta a instância nesse intervalo, os dois sockets continuam abertos. A próxima mensagem chega a uma nova instância, cujo construtor lê os dois attachments.
+
+Chame `ctx.acceptWebSocket()` dentro do método `fetch` e retorne a ponta cliente na resposta `101` dessa mesma chamada. A Azion descarta o socket quando a chamada termina, em três casos:
+
+- Nenhuma resposta `101` retorna o socket.
+- O código aceita o socket dentro de um método RPC.
+- O código aceita o socket em `waitUntil`, depois que `fetch` retorna.
+
+---
+
+## Handlers de sockets hibernáveis
+
+A Azion entrega os eventos de um socket hibernável a três métodos da classe: `webSocketMessage`, `webSocketClose` e `webSocketError`.
+
+| Handler | A Azion o chama | Argumentos |
+| --- | --- | --- |
+| `webSocketMessage` | Para cada mensagem, exceto uma que a resposta automática responde | `ws` e `message` |
+| `webSocketClose` | Quando o socket fecha | `ws`, `code`, `reason` e `wasClean` |
+| `webSocketError` | Quando o socket fecha sem o handshake de fechamento | `ws` e um `Error` |
+
+`wasClean` é `true` quando o handshake de fechamento terminou. Por exemplo, quando um cliente fecha com o código `4001` e o motivo `bob leaves`, a Azion chama `webSocketClose(ws, 4001, "bob leaves", true)`.
+
+Quando um socket hibernável termina sem um frame de fechamento e a classe tem `webSocketError`, a Azion chama apenas `webSocketError`, com a mensagem `WebSocket closed abnormally`. Sem esse método, `webSocketClose` recebe o código `1006`, `wasClean` definido como `false` e o motivo `WebSocket disconnected without sending Close frame.`
+
+A Azion não chama esses métodos para um socket aceito com `accept()`. Em vez disso, esse socket dispara os eventos `message`, `close` e `error` para os listeners dele.
+
+Quando uma mensagem chega depois que a Azion descartou a instância, a Azion cria uma nova instância e executa o construtor antes de `webSocketMessage`. Nesse construtor, `ctx.getWebSockets()` retorna os sockets hibernáveis abertos do objeto, então o construtor é onde o objeto reconstrói o estado de cada socket.
+
+---
+
+## Tags de socket
+
+Uma tag é um rótulo que `ctx.acceptWebSocket(server, tags)` coloca em um socket hibernável, e `ctx.getWebSockets(tag)` retorna os sockets do objeto que têm essa tag. Use tags para alcançar um grupo dos sockets de um objeto, como os sockets de um usuário.
+
+`tags` é um array opcional, e o padrão dele é um array vazio. A Azion converte cada tag com `String()`. `ctx.getWebSockets()` sem tag, ou com `null`, retorna todos os sockets hibernáveis do objeto. A lista nunca contém um socket de outro objeto.
+
+Por exemplo, cada socket de um objeto tem a própria tag, como `alice`, e a tag compartilhada `all`. Com dois clientes conectados, `getWebSockets("alice")` retorna um socket e `getWebSockets("all")` retorna dois.
+
+Uma chamada `fetch` posterior pode aceitar o mesmo socket de novo com outras tags. O socket mantém a identidade dele, e as tags dele mudam.
+
+---
+
+## Attachments de socket
+
+Um attachment é um valor que o objeto armazena com um socket por meio de `ws.serializeAttachment(value)` e lê com `ws.deserializeAttachment()`. Ele guarda o estado desse socket, como um ID que o objeto dá à conexão.
+
+`serializeAttachment()` armazena um clone estruturado do valor. `deserializeAttachment()` retorna esse valor, ou `undefined` quando o socket não tem attachment. O attachment continua legível depois que a Azion descarta a instância, então o construtor da nova instância lê nele o estado de cada socket.
+
+Por exemplo, em [Execute um servidor WebSocket em um Durable Object](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/executar-um-servidor-websocket-em-um-durable-object/), o exemplo com hibernação armazena `{ id }` no attachment de cada socket. Quando a Azion descarta a instância entre duas mensagens, cada mensagem ainda carrega o mesmo ID de antes.
+
+Um attachment contém no máximo 16.384 bytes, contados depois da serialização. Um valor maior lança um `Error` cuja mensagem começa com `A WebSocket 'attachment' cannot be larger than 16384 bytes.` Um valor que contém uma classe nativa, como `URL`, lança `DataCloneError`.
+
+---
+
+## Pares de resposta automática
+
+Uma resposta automática é um par de um texto de requisição e um texto de resposta que um objeto define com `ctx.setWebSocketAutoResponse()`. O par é um `WebSocketRequestResponsePair`, como `new WebSocketRequestResponsePair("ping", "pong")`.
+
+Quando uma mensagem de texto em um socket hibernável é exatamente igual ao texto de requisição, a Azion envia o texto de resposta. Essa resposta não executa nenhum método da classe e não cria uma instância.
+
+Por exemplo, um objeto define o par `ping` e `pong`. Depois de 100 segundos sem mensagens, um cliente envia `ping` e recebe `pong` antes que qualquer método da classe seja executado.
+
+Um par se aplica ao objeto inteiro. `null` ou `undefined` remove o par. Dois membros de `ctx` leem o par:
+
+| Membro | Retorna |
+| --- | --- |
+| `ctx.getWebSocketAutoResponse()` | O par, com as propriedades `request` e `response`, ou `null` |
+| `ctx.getWebSocketAutoResponseTimestamp(ws)` | Um `Date` com o horário da última resposta automática em `ws`, ou `null` |
+
+Cada lado do par contém no máximo 2048 bytes em UTF-8. Um lado mais longo lança um `RangeError`, como `Request cannot be larger than 2048 bytes. A request of size 2049 was provided.`
+
+---
+
+## Tipos de mensagem
+
+Uma mensagem de texto chega ao objeto como uma string, e uma mensagem binária chega como um `ArrayBuffer`. Isso vale qualquer que seja a chamada que aceitou o socket. Um socket aceito com `accept()` traz a mensagem em `event.data` do listener de `message` dele. Um socket hibernável passa a mensagem como o argumento `message` de `webSocketMessage`.
+
+O `binaryType` padrão de um socket é `"arraybuffer"`. Em um socket aceito com `accept()` cujo `binaryType` é `"blob"`, uma mensagem binária chega como um `Blob`.
+
+`ws.send(data)` envia uma string, um `ArrayBuffer` ou uma view de um `ArrayBuffer`. Ele funciona apenas em um socket aceito e aberto. Antes de `accept()` ou de `ctx.acceptWebSocket()`, ele lança este erro:
+
+```text
+TypeError: You must call one of accept() or state.acceptWebSocket() on this WebSocket before sending messages.
+```
+
+Em um socket fechado, `send()` lança `InvalidStateError: WebSocket is not open`.
+
+---
+
+## Códigos e motivos de fechamento
+
+`ws.close(code, reason)` fecha um socket a partir do objeto, e o código decide se a chamada funciona. O código padrão é `1000`, e o motivo padrão é uma string vazia. Use `1000`, ou um código de `3000` a `4999`.
+
+| Código | Resultado |
+| --- | --- |
+| `1000` e `3000` a `4999` | Aceito. O cliente recebe o mesmo código |
+| `1001` a `2999`, exceto `1004`, `1005`, `1006` e `1015` | Aceito e enviado. O cliente pode rejeitar o código |
+| `1004`, `1005`, `1006`, `1015` | A chamada lança `InvalidAccessError` |
+| Fora de `1000` a `4999`, como `5000` | A chamada lança `InvalidAccessError` |
+
+Um cliente pode tratar um código de `1001` a `2999` como inválido. Por exemplo, com `2999` o cliente derruba a conexão e recebe `1006`, enquanto `1001` a `1003` e `1007` a `1012` chegam ao cliente sem alteração.
+
+A mensagem do `InvalidAccessError` nomeia o código, como `Invalid WebSocket close code: 1005.` Um motivo contém no máximo 123 bytes em UTF-8, e um motivo mais longo lança `SyntaxError: WebSocket close reason must not exceed 123 bytes`.
+
+Quando um cliente fecha um socket hibernável com o handshake de fechamento, a Azion responde ao cliente com o mesmo código e o mesmo motivo. Por isso, um handler `webSocketClose` não precisa de uma chamada `close()`. Por exemplo, um cliente que fecha com `1000` e `client A done` recebe `1000` e `client A done`.
+
+Em um socket aceito com `accept()`, uma chamada `close()` no listener de `close` dele responde ao cliente com o código e o motivo dessa chamada. Por exemplo, um listener que chama `server.close(1000, "Durable Object is closing WebSocket")` responde a um cliente que fechou com `client A done` com o motivo `Durable Object is closing WebSocket`.
+
+Quando um socket aceito com `accept()` fecha sem o handshake de fechamento, ele dispara `error` com a mensagem `WebSocket closed abnormally` e, em seguida, `close`.
+
+---
+
+## Limites
+
+Um motivo de fechamento contém no máximo 123 bytes em UTF-8, e um attachment contém no máximo 16.384 bytes depois da serialização. Cada lado de um par de resposta automática contém no máximo 2048 bytes em UTF-8.
+
+Para todos os limites das conexões WebSocket de um objeto, e o que o seu código recebe acima de cada um, consulte [Limites de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/limites/#limites-de-websockets).
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Execute um servidor WebSocket em um Durable Object" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/executar-um-servidor-websocket-em-um-durable-object/">Os passos e os exemplos completos que aceitam conexões com cada tipo de socket.</DocItem>
+  <DocItem title="Crie uma sala de chat com Durable Objects" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/criar-uma-sala-de-chat-com-durable-objects/">Um tutorial que cria uma sala de chat sobre as conexões WebSocket de um objeto.</DocItem>
+  <DocItem title="Durable Objects API" href="/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#conexoes-websocket">A assinatura de cada membro de socket, handler e método de estado desta página.</DocItem>
+  <DocItem title="Limites de Durable Objects" href="/pt-br/documentacao/plataforma/durable-objects/limites/#limites-de-websockets">Os limites de tamanho de attachments, respostas automáticas e motivos de fechamento.</DocItem>
+  <DocItem title="WebSocket" href="/pt-br/documentacao/devtools/runtime/api-reference/websocket/">A API de WebSocket do Azion Runtime, para uma Function que aceita uma conexão fora de um Durable Object.</DocItem>
+</ItemList>
+</FrameBox>

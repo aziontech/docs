@@ -1,0 +1,155 @@
+---
+title: Alarms
+description: >-
+  Look up how an alarm runs code in a Durable Object at a set time, what the
+  handler receives, and how Azion retries a failed run.
+meta_tags: 'durable objects, alarms, alarm handler, setAlarm, getAlarm, deleteAlarm, alarmInfo, alarm retries, scheduled work, azion runtime'
+namespace: documentation_products_durable_objects_alarms
+permalink: /documentation/platform/durable-objects/alarms/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+An alarm is a time that a [Durable Object](/en/documentation/platform/durable-objects/) sets with `ctx.storage.setAlarm()`. When the alarm is due, Azion calls the `alarm()` method of the class, with no request to start the run. So the code of an object can run at a time that the object chooses, even when no client calls it.
+
+Each object has one alarm, and a new time replaces the earlier one. The alarm stays when Azion discards the instance of the object in memory. For example, an object stores the body of each request and sends all of them upstream as one batch when its alarm is due.
+
+This page describes how an alarm behaves. For the signature of each alarm method, refer to [Durable Objects API](/en/documentation/devtools/runtime/api-reference/durable-objects/#alarms).
+
+---
+
+## Alarm time
+
+The alarm time of a Durable Object is the value it passes to `ctx.storage.setAlarm(time)`: a `Date`, or a Unix timestamp in milliseconds. Azion calls `alarm()` when that time is due.
+
+Each object has one alarm. A new `setAlarm()` call replaces the earlier time and sets the retry count back to 0. The time passed decides when the alarm runs:
+
+| Time passed to `setAlarm()` | When the alarm runs |
+| --- | --- |
+| A time in the future | At that time |
+| A time in the past | Immediately |
+| A `NaN` time, or an invalid `Date` | Immediately |
+| The time already set | Once, for both calls |
+
+Inside a transaction, Azion registers the alarm when the transaction commits.
+
+To keep the first time, set the alarm only when none is set. For example, an object that receives work on every request checks `getAlarm()` first. It sets a time only when the result is `null`, so a later request does not move the time.
+
+---
+
+## Alarm handler
+
+The alarm handler is the `alarm(alarmInfo)` method of the class of a Durable Object. Azion calls it when the alarm of the object is due, and passes it one argument, `alarmInfo`.
+
+| Property | Type | What it holds |
+| --- | --- | --- |
+| `scheduledTime` | number | A time, as a Unix timestamp in milliseconds |
+| `retryCount` | number | The number of failed runs so far |
+| `isRetry` | boolean | `true` when `retryCount` is above 0 |
+
+On a first run, `scheduledTime` equals the time that the object passed to `setAlarm()`. For example, an object set its alarm for `1797458662000`, and the first run received:
+
+```json
+{
+  "scheduledTime": 1797458662000,
+  "retryCount": 0,
+  "isRetry": false
+}
+```
+
+On a retry, `scheduledTime` is the time of that retry, not the time that the code set. When the first run of that alarm failed, the first retry ran 2 seconds later and received:
+
+```json
+{
+  "scheduledTime": 1797458664002,
+  "retryCount": 1,
+  "isRetry": true
+}
+```
+
+To know the original time on a retry, keep it in storage when the code sets the alarm.
+
+A return, or a resolved promise, is a successful run. Azion then deletes the alarm, unless the handler set a new one. A handler that sets a new alarm runs again at that time, so an object can repeat work on a schedule. An outbound `fetch()` call works inside the handler, and one run of the handler can last up to 15 minutes.
+
+When the class has no `alarm()` method, `setAlarm()` still succeeds, and Azion drops the alarm as if the handler ran.
+
+---
+
+## Alarm status
+
+`ctx.storage.getAlarm()` returns the alarm time of a Durable Object as a Unix timestamp in milliseconds, or `null` when no alarm is set. It never returns `undefined`. The value depends on the moment of the call:
+
+| Moment of the call | `getAlarm()` returns |
+| --- | --- |
+| Before any `setAlarm()` call | `null` |
+| After `setAlarm(time)` | The time that the code set |
+| Inside `alarm()` | `null`, unless the handler set a new alarm |
+| Between two failed runs | The time of the next retry |
+| After a successful run | `null`, unless the handler set a new alarm |
+| After the seventh failed run | `null` |
+| After `deleteAlarm()` or `deleteAll()` | `null` |
+
+Because `getAlarm()` is not `null` between failed runs, code that sets an alarm only when the result is `null` sets nothing in that window. For example, an object that batches request bodies adds a body stored between two failed runs to the batch of the next retry. After the seventh failed run, the bodies stay stored until a new request sets a new alarm.
+
+---
+
+## Retries
+
+When the `alarm()` method of a Durable Object throws, Azion runs it again after 2, 4, 8, 16, 32, and 64 seconds. A failing alarm runs at most seven times: the first run and six retries.
+
+| Run | Starts | `retryCount` | `isRetry` |
+| --- | --- | --- | --- |
+| 1 | At the alarm time | 0 | `false` |
+| 2 | 2 seconds after run 1 | 1 | `true` |
+| 3 | 4 seconds after run 2 | 2 | `true` |
+| 4 | 8 seconds after run 3 | 3 | `true` |
+| 5 | 16 seconds after run 4 | 4 | `true` |
+| 6 | 32 seconds after run 5 | 5 | `true` |
+| 7 | 64 seconds after run 6 | 6 | `true` |
+
+After the seventh failed run, Azion drops the alarm, and `getAlarm()` returns `null`. To keep the work past the retries, catch the errors that the code can recover from inside the handler. Then set a new alarm when the work must go on. Log `alarmInfo.retryCount` to see how many runs failed.
+
+---
+
+## Repeated runs
+
+Azion delivers the alarm of a Durable Object at least once, so the handler can run more than once for one alarm. Write a handler that is safe to run again.
+
+For example, a handler sends a batch of stored bodies upstream and then deletes them. When a run fails after the upstream server accepted the batch, the retry sends the same bodies again.
+
+---
+
+## Alarm removal
+
+`ctx.storage.deleteAlarm()` removes the alarm of a Durable Object, so Azion does not call `alarm()` for it. After the call, `getAlarm()` returns `null`.
+
+`ctx.storage.deleteAll()` removes the alarm too, with every key and every SQL table of the object. To schedule the work again after either call, call `ctx.storage.setAlarm(time)`.
+
+---
+
+## Alarms and the instance in memory
+
+The alarm of a Durable Object stays when Azion discards the instance of the object in memory, as the stored data of the object does.
+
+An alarm is an event of the object, as a fetch call or an RPC method call is. When the alarm is due and the object has no instance in memory, Azion creates a new instance, runs the constructor, and then calls `alarm()`. Fields in memory are lost in that case, so the handler reads its work from `ctx.storage`, not from fields of the instance. For the lifetime of an instance, refer to [Durable Objects API](/en/documentation/devtools/runtime/api-reference/durable-objects/#instance-lifetime).
+
+---
+
+## Limits
+
+Each Durable Object has one alarm, and Azion retries a failing `alarm()` handler six times. One run of the handler can last up to 15 minutes. For each bound and what happens past it, refer to [Durable Objects limits](/en/documentation/platform/durable-objects/limits/#limits-on-alarms).
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Schedule work in a Durable Object with alarms" href="/en/documentation/guides/application-development/functions-and-runtime/schedule-work-in-a-durable-object-with-alarms/">The steps that set an alarm, do the work in the handler, and handle a failed run.</DocItem>
+  <DocItem title="Durable Objects API" href="/en/documentation/devtools/runtime/api-reference/durable-objects/#alarms">The signature and the return value of each alarm method of ctx.storage.</DocItem>
+  <DocItem title="Durable Objects limits" href="/en/documentation/platform/durable-objects/limits/#limits-on-alarms">The number of alarms per object, the run time of a handler, and the number of retries.</DocItem>
+  <DocItem title="Troubleshoot Durable Objects" href="/en/documentation/platform/durable-objects/troubleshooting/#alarms">What to check when an alarm does not run.</DocItem>
+</ItemList>
+</FrameBox>

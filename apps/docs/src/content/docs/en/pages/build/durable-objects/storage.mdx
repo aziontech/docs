@@ -1,0 +1,207 @@
+---
+title: Storage
+description: >-
+  Look up how a Durable Object stores keys, values, and SQL tables, and what
+  the key-value and SQL APIs accept, return, and refuse.
+meta_tags: 'durable objects, storage, ctx.storage, key-value storage, sql, ctx.storage.sql, ctx.storage.kv, list keys, transactions, deleteAll, structured clone'
+namespace: documentation_products_durable_objects_storage
+permalink: /documentation/platform/durable-objects/storage/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Storage is the stored data of a Durable Object, one object of [Durable Objects](/en/documentation/platform/durable-objects/). Each object has its own storage, reached through `ctx.storage`, with a key-value API and a SQL API. The data stays between the events of the object. An event is one call into the object, such as a fetch call or a remote procedure call (RPC) to one of its methods.
+
+This page describes what the storage of an object holds and how each API behaves. The signature of each method is in [Durable Objects API](/en/documentation/devtools/runtime/api-reference/durable-objects/#storage).
+
+---
+
+## Storage of an object
+
+The storage of an object belongs to the ID of the object. The storage of a new object holds no keys, so the first `get()` of a key returns `undefined`.
+
+A namespace converts a name to the same ID each time. Every call to the same name then reaches the same object and the same data. Another name reaches another object, with storage of its own. The same name in another namespace gives another ID, and so another storage.
+
+For example, a counter class stores its count under the key `value` and reads it with `get()`. Two calls to increment the object named `A` return 1, then 2. A call to read the object named `B` returns 0, because `get()` returns `undefined` for its `value` key and the class falls back to 0.
+
+`ctx.storage` holds three parts:
+
+| Part | Reached through | What it holds |
+| --- | --- | --- |
+| Key-value API | `ctx.storage` and `ctx.storage.kv` | Keys and values |
+| SQL API | `ctx.storage.sql` | Tables and their rows |
+| Alarm | `ctx.storage.setAlarm()` | The one alarm of the object |
+
+The alarm is described in [Alarms](/en/documentation/platform/durable-objects/alarms/).
+
+---
+
+## Key-value API
+
+The key-value API stores a value under a string key. Its methods are asynchronous and return a promise, and each one is documented in [Durable Objects API](/en/documentation/devtools/runtime/api-reference/durable-objects/#storage).
+
+| Method | What it does |
+| --- | --- |
+| `get(key)` | Reads one key. Returns its value, or `undefined` when the key is missing |
+| `get(keys)` | Reads an array of keys. Returns a `Map` of only the keys that exist |
+| `put(key, value)` | Writes one key |
+| `put(entries)` | Writes every entry of a `Map` or of a plain JavaScript object |
+| `delete(key)` | Deletes one key. Returns `true` when the key existed |
+| `delete(keys)` | Deletes an array of keys. Returns the number of keys deleted |
+| `list(options)` | Returns a `Map` of keys and values, in key order |
+| `deleteAll()` | Deletes every key, the alarm, and every SQL table |
+
+`put(entries)` writes all of the entries or none of them: if one value cannot be stored, Azion stores no entry of the call. An array passed to `put(entries)` is not a list of entries. Azion treats it as a JavaScript object with the keys `"0"`, `"1"`, and so on.
+
+### Synchronous key-value API
+
+`ctx.storage.kv` reads and writes the same keys as the asynchronous methods, with synchronous calls: `kv.get()`, `kv.put()`, `kv.delete()`, and `kv.list()`. A value written with `kv.put()` is read by `ctx.storage.get()`, and a value written with `ctx.storage.put()` is read by `kv.get()`.
+
+`kv.list()` takes the options of `list()` and returns an iterator of `[key, value]` pairs instead of a `Map`. Only one `kv.list()` iterator can exist at a time: a read from an iterator after a second `kv.list()` call throws an `Error`. For the message and the fix, refer to [Troubleshoot Durable Objects](/en/documentation/platform/durable-objects/troubleshooting/#storage-sql-and-state).
+
+---
+
+## Keys and values
+
+Keys are strings. Azion converts a number key to a string, so `put(123, value)` stores the key `"123"`. A `Symbol` key throws, and the empty string is a valid key.
+
+Values are structured clones: a stored value comes back with the same types it had when the code wrote it. For example, a JavaScript object that holds a `Date`, a `Map`, a `Uint8Array`, and a `bigint` comes back from `get()` with the same four types.
+
+| Value | Result |
+| --- | --- |
+| `Map`, `Set`, `Uint8Array`, `bigint`, `Date`, and `null` | Stored, with the same type |
+| A value with cycles | Stored |
+| A stub from `namespace.get()` | Stored |
+| `undefined` | Stored. `get()` returns `undefined`, and `list()` returns the key |
+| `URL`, `Headers`, `Request`, `Response`, `Blob`, and the other built-in classes | `DataCloneError` |
+| A function | `DataCloneError` |
+| A stub received from RPC, or an `RpcTarget` | `DataCloneError` |
+
+A `put()` that throws `DataCloneError` stores nothing. The message names what could not be stored, such as `Could not serialize object of type "URL". This type does not support serialization.` for a `URL`, or `() => 1 could not be cloned.` for a function.
+
+The size of one stored value is bounded, and the size of a key is not. For the value and the error past it, refer to [Durable Objects limits](/en/documentation/platform/durable-objects/limits/#limits-on-storage-and-sql).
+
+---
+
+## Key order and lists
+
+`list(options)` returns a `Map` of keys and values in ascending UTF-8 byte order of the keys. Because keys are strings, `"10"` sorts before `"9"`. Pad numbers to one width when the code lists them in order.
+
+With no options, `list()` returns every key of the object. The options narrow the result and combine with each other:
+
+| Option | What it does |
+| --- | --- |
+| `prefix` | Returns only the keys that start with this string |
+| `start` | Starts at this key, which is included |
+| `startAfter` | Starts after this key |
+| `end` | Stops before this key, which is not included |
+| `reverse` | Returns the keys in descending order |
+| `limit` | Returns at most this number of keys. With `reverse`, it returns the last keys |
+
+`list()` has no cap on the number of keys it returns. Without `limit`, it returns every key that matches. For example, an object with 300 keys returns 300 keys from `list()`, and 200 from `list({ limit: 200 })`.
+
+For example, an object holds the keys `a`, `k:1`, `k:2`, `k:3`, `ret`, and `z:1`. These calls return these keys:
+
+| Call | Keys returned |
+| --- | --- |
+| `list({ prefix: "k:" })` | `k:1`, `k:2`, `k:3` |
+| `list({ start: "k:2", end: "z" })` | `k:2`, `k:3`, `ret` |
+| `list({ startAfter: "k:2" })` | `k:3`, `ret`, `z:1` |
+| `list({ reverse: true, limit: 2 })` | `z:1`, `ret` |
+
+---
+
+## Transactions
+
+A transaction commits a group of storage reads and writes together, or rolls all of them back. Two methods of `ctx.storage` run a transaction, and both are documented in [Durable Objects API](/en/documentation/devtools/runtime/api-reference/durable-objects/#storage).
+
+`transaction(callback)` runs an asynchronous callback. The callback receives `txn`, which has the methods of `ctx.storage` plus `rollback()`. `transactionSync(callback)` runs a synchronous callback, such as several `kv.put()` or `sql.exec()` calls.
+
+The way the callback ends decides the result:
+
+| The callback | Result |
+| --- | --- |
+| Returns | The transaction commits. `transaction()` resolves to the value of the callback, and `transactionSync()` returns it |
+| Throws | The transaction rolls back, and the method rethrows the error of the callback |
+| Calls `txn.rollback()` | The transaction rolls back. Only `transaction()` passes `txn` |
+
+For example, a callback that writes a key and then throws leaves no key: after the error, `get()` returns `undefined` for that key. The same holds for a row that `sql.exec()` inserts inside `transactionSync()`.
+
+Four more rules apply to transactions:
+
+- `txn.get()` and `txn.list()` return the writes and the deletes of the transaction.
+- Transactions on the storage of one object run one after the other.
+- A `transaction()` call inside a callback nests in the outer transaction.
+- `txn.put()` throws `DataCloneError` at the call, not at the commit.
+
+A call to `rollback()` outside a transaction throws a `TypeError`. For the message and the fix, refer to [Troubleshoot Durable Objects](/en/documentation/platform/durable-objects/troubleshooting/#storage-sql-and-state).
+
+---
+
+## SQL
+
+`ctx.storage.sql` runs SQL statements on a SQLite database that belongs to one object. Each object has its own tables, so two objects of one class never read each other's rows. The methods are documented in [Durable Objects API](/en/documentation/devtools/runtime/api-reference/durable-objects/#sql).
+
+`sql.exec(query, ...bindings)` runs a query synchronously and returns a cursor over the rows. Each `?` placeholder in the query takes one value from `bindings`, in order. A query can hold several statements: they run in order, only the last one takes bindings, and its rows form the cursor.
+
+Two more members complete `ctx.storage.sql`. `sql.prepare(query)` returns a plain function that runs the query with the bindings it receives. `sql.databaseSize` is the size of the database of the object, in bytes. To group several statements in one transaction, call them inside `ctx.storage.transactionSync()`.
+
+A bound value can be a number, a string, `null`, or a `Uint8Array`. `true` binds as `1`, and `undefined` binds as `NULL`. A `bigint` is not accepted as a bound value, although `put()` stores one, and a `BLOB` column reads back as an `ArrayBuffer`.
+
+Every failure of `exec()` is an `Error` whose message starts with `SQL error: `. For each message, refer to [Troubleshoot Durable Objects](/en/documentation/platform/durable-objects/troubleshooting/#storage-sql-and-state).
+
+### Refused statements
+
+Azion Runtime refuses the statements, functions, and names in this table. A refused statement throws an `Error` whose message starts with `SQL error: `, and most of these messages hold `not authorized`:
+
+| Refused | Detail |
+| --- | --- |
+| `BEGIN`, `COMMIT`, and `SAVEPOINT` | Group statements with `ctx.storage.transactionSync()` |
+| `ATTACH`, `DETACH`, and `VACUUM` | `VACUUM` fails with `authorization denied` |
+| Temporary tables, indexes, triggers, and views | Create them as regular tables, indexes, triggers, and views |
+| The functions `load_extension`, `sqlite_version`, and `sqlite_source_id` | The message names the function |
+| Virtual tables other than `fts5` and `fts5vocab` | Full-text search with `fts5` works |
+| Table, index, trigger, and view names that start with `_azion_`, `_cf_`, or `_litestream_`, in any case | Reserved. A name that only contains `azion_` is accepted |
+| Names that start with `sqlite_` | The message holds `object name reserved for internal use` |
+| Most pragmas, such as `PRAGMA journal_mode =` and `PRAGMA user_version =` | `table_list`, `table_info`, and `foreign_keys` are allowed |
+
+JSON functions such as `json_extract` work. The math function `sqrt()` does not exist, and a query that calls it fails with `no such function: sqrt`. The full list of allowed pragmas is in [Durable Objects API](/en/documentation/devtools/runtime/api-reference/durable-objects/#sql).
+
+The length of a statement, the size of a bound value, and the number of columns of a table are bounded. For each value, refer to [Durable Objects limits](/en/documentation/platform/durable-objects/limits/#limits-on-storage-and-sql).
+
+---
+
+## Delete all data
+
+`deleteAll()` deletes the whole storage of an object: every key, the alarm, and every SQL table. After the call, `list()` returns an empty `Map`, and the database of the object holds no table. The storage is then as empty as the storage of a new object.
+
+Because `deleteAll()` also removes the alarm, call `setAlarm()` again when the object still needs one. For how an alarm behaves, refer to [Alarms](/en/documentation/platform/durable-objects/alarms/).
+
+---
+
+## Stored data and the instance
+
+Stored data stays when Azion discards the instance of an object, and fields in memory do not. The instance is the JavaScript instance of the class that runs the events of the object while the object is in memory.
+
+After 60 seconds with no events, Azion can discard the instance of an object. The next event creates a new instance and runs the constructor again. Fields in memory are lost. Stored data is kept.
+
+A call to `ctx.abort()` discards the instance on purpose, and the next call also finds the stored data intact.
+
+For example, a class counts its calls in a field and in storage. Two calls 19 seconds apart reach the same instance, and the field reads 2. A call after a long idle period reaches a new instance: the field reads 1, and the stored count reads 3.
+
+Keep in `ctx.storage` each value that a later event needs, and use the fields of the instance as a cache. For how to load the fields in the constructor, refer to [Durable Objects API](/en/documentation/devtools/runtime/api-reference/durable-objects/#instance-lifetime).
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Durable Objects API" href="/en/documentation/devtools/runtime/api-reference/durable-objects/">The signature and the return value of each storage and SQL method.</DocItem>
+  <DocItem title="Durable Objects limits" href="/en/documentation/platform/durable-objects/limits/">The size of a stored value, a SQL statement, and a bound value, with the error past each one.</DocItem>
+  <DocItem title="Troubleshoot Durable Objects" href="/en/documentation/platform/durable-objects/troubleshooting/">The error messages of storage and SQL, with their cause and their fix.</DocItem>
+  <DocItem title="Alarms" href="/en/documentation/platform/durable-objects/alarms/">The alarm that each object keeps in its storage, and when Azion runs it.</DocItem>
+</ItemList>
+</FrameBox>
