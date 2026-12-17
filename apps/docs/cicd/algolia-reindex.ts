@@ -5,6 +5,8 @@ import streamArray from 'stream-json/streamers/stream-array.js';
 // Constants
 const MAX_RECORD_SIZE_BYTES = 100_000; // Algolia's limit is 100KB per record
 const BATCH_SIZE = 10_000;
+const UPLOAD_BATCH_SIZE = 100;
+const CLIENT_TIMEOUTS = { connect: 30, read: 30, write: 60 };
 
 // Types
 interface AlgoliaConfig {
@@ -24,6 +26,7 @@ interface Config {
 
 interface AlgoliaRecord {
 	objectID?: string;
+	url?: unknown;
 	[key: string]: unknown;
 }
 
@@ -37,6 +40,14 @@ function parseArgs(): AlgoliaConfig {
 		app: process.env.ALGOLIA_APP_ID || appMatch?.replace('app=', '') || '',
 		api: process.env.ALGOLIA_API_KEY || apiMatch?.replace('api=', '') || '',
 	};
+}
+
+function withObjectID(record: AlgoliaRecord): AlgoliaRecord | null {
+	if (typeof record.url !== 'string' || record.url === '') {
+		return null;
+	}
+
+	return { ...record, objectID: record.url };
 }
 
 /**
@@ -89,25 +100,36 @@ async function uploadBatches(
 
 		stream.on('data', ({ value }: { value: AlgoliaRecord }) => {
 			recordPosition++;
-			const validation = validateRecord(value);
+			const record = withObjectID(value);
+
+			if (!record) {
+				console.warn(
+					`[WARN] Skipping record at position ${recordPosition} ` +
+						`(no url to derive the objectID from)`
+				);
+				skippedCount++;
+				return;
+			}
+
+			const validation = validateRecord(record);
 
 			if (!validation.valid) {
 				console.warn(
 					`[WARN] Skipping record at position ${recordPosition} ` +
-						`(objectID: ${value.objectID || 'N/A'}, ` +
+						`(objectID: ${record.objectID}, ` +
 						`size: ${validation.size}/${MAX_RECORD_SIZE_BYTES} bytes)`
 				);
 				skippedCount++;
 				return;
 			}
 
-			chunkList.push(value);
+			chunkList.push(record);
 
 			if (chunkList.length === BATCH_SIZE) {
 				stream.pause();
 
 				index
-					.saveObjects(chunkList, { autoGenerateObjectIDIfNotExist: true })
+					.saveObjects(chunkList, { batchSize: UPLOAD_BATCH_SIZE })
 					.then(() => {
 						chunkList.length = 0;
 						stream.resume();
@@ -130,9 +152,7 @@ async function uploadBatches(
 			}
 
 			try {
-				await index.saveObjects(chunkList, {
-					autoGenerateObjectIDIfNotExist: true,
-				});
+				await index.saveObjects(chunkList, { batchSize: UPLOAD_BATCH_SIZE });
 				console.log(
 					`[SUCCESS] saveObjects: ${filepath} - ` +
 						`Processed: ${recordPosition}, Skipped: ${skippedCount}`
@@ -174,7 +194,9 @@ async function main(): Promise<void> {
 		);
 	}
 
-	const client = algoliasearch(config.key.app, config.key.api);
+	const client = algoliasearch(config.key.app, config.key.api, {
+		timeouts: CLIENT_TIMEOUTS,
+	});
 
 	// Process both indices in parallel
 	await Promise.all([
