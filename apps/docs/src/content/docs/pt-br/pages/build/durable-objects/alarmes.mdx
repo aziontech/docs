@@ -1,0 +1,165 @@
+---
+title: Alarmes
+description: >-
+  Consulte como um alarme executa código em um Durable Object em um horário
+  definido, o que o handler recebe e como a Azion tenta de novo uma execução que
+  falha.
+meta_tags: 'durable objects, alarms, alarm handler, setAlarm, getAlarm, deleteAlarm, alarmInfo, alarm retries, scheduled work, azion runtime'
+namespace: documentation_products_durable_objects_alarms
+permalink: /documentacao/plataforma/durable-objects/alarmes/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+Um alarme é um horário que um [Durable Object](/pt-br/documentacao/plataforma/durable-objects/) define com `ctx.storage.setAlarm()`. Quando o alarme vence, a Azion chama o método `alarm()` da classe, sem nenhuma requisição para iniciar a execução. Assim, o código de um objeto pode ser executado em um horário que o próprio objeto escolhe, mesmo quando nenhum cliente o chama.
+
+Cada objeto tem um alarme, e um novo horário substitui o anterior. O alarme permanece quando a Azion descarta a instância do objeto em memória. Por exemplo, um objeto armazena o corpo de cada requisição e envia todos eles ao upstream como um único lote quando o alarme dele vence.
+
+Esta página descreve como um alarme se comporta. Para a assinatura de cada método de alarme, consulte [Durable Objects API](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#alarmes).
+
+---
+
+## Horário do alarme
+
+O horário do alarme de um Durable Object é o valor que ele passa para `ctx.storage.setAlarm(time)`: um `Date` ou um timestamp Unix em milissegundos. A Azion chama `alarm()` quando esse horário vence.
+
+Cada objeto tem um alarme. Uma nova chamada `setAlarm()` substitui o horário anterior e volta a contagem de novas tentativas para 0. O horário passado decide quando o alarme é executado:
+
+| Horário passado para `setAlarm()` | Quando o alarme é executado |
+| --- | --- |
+| Um horário no futuro | Nesse horário |
+| Um horário no passado | Imediatamente |
+| O horário já definido | Uma vez, para as duas chamadas |
+
+Um horário `NaN`, um `Date` inválido, um horário negativo ou um horário infinito faz `setAlarm()` lançar este erro, e o alarme continua como estava:
+
+```text
+TypeError: The alarm time must be a valid Date or a finite number of milliseconds since 1970-01-01, 0 or more
+```
+
+Dentro de uma transação, a Azion registra o alarme quando a transação é confirmada.
+
+`Date.now()` avança em segundos inteiros, então um alarme definido para `Date.now() + 10_000` é executado de 9 a 10 segundos depois da chamada.
+
+Para manter o primeiro horário, defina o alarme apenas quando nenhum alarme estiver definido. Por exemplo, um objeto que recebe trabalho a cada requisição verifica `getAlarm()` primeiro. Ele define um horário apenas quando o resultado é `null`, então uma requisição posterior não altera o horário.
+
+---
+
+## Handler do alarme
+
+O handler do alarme é o método `alarm(alarmInfo)` da classe de um Durable Object. A Azion o chama quando o alarme do objeto vence e passa a ele um argumento, `alarmInfo`.
+
+| Propriedade | Tipo | O que contém |
+| --- | --- | --- |
+| `scheduledTime` | número | Um horário, como um timestamp Unix em milissegundos |
+| `retryCount` | número | O número de execuções que falharam até o momento |
+| `isRetry` | booleano | `true` quando `retryCount` é maior que 0 |
+
+Em uma primeira execução, `scheduledTime` é igual ao horário que o objeto passou para `setAlarm()`. Por exemplo, um objeto definiu o alarme para `1797458662000`, e a primeira execução recebeu:
+
+```json
+{
+  "scheduledTime": 1797458662000,
+  "retryCount": 0,
+  "isRetry": false
+}
+```
+
+Em uma nova tentativa, `scheduledTime` é o horário dessa nova tentativa, e não o horário que o código definiu. Quando a primeira execução desse alarme falhou, a primeira nova tentativa foi executada 2 segundos depois e recebeu:
+
+```json
+{
+  "scheduledTime": 1797458664002,
+  "retryCount": 1,
+  "isRetry": true
+}
+```
+
+Para saber o horário original em uma nova tentativa, guarde esse horário no armazenamento quando o código definir o alarme.
+
+Um retorno, ou uma promise resolvida, é uma execução bem-sucedida. A Azion então exclui o alarme, a menos que o handler tenha definido um novo. Um handler que define um novo alarme é executado de novo nesse horário, então um objeto pode repetir um trabalho de forma agendada. Uma chamada `fetch()` de saída funciona dentro do handler, e uma execução do handler pode durar até 15 minutos.
+
+Quando a classe não tem um método `alarm()`, `setAlarm()` ainda é bem-sucedido, e a Azion descarta o alarme como se o handler tivesse sido executado.
+
+---
+
+## Status do alarme
+
+`ctx.storage.getAlarm()` retorna o horário do alarme de um Durable Object como um timestamp Unix em milissegundos, ou `null` quando nenhum alarme está definido. Ele nunca retorna `undefined`. O valor depende do momento da chamada:
+
+| Momento da chamada | `getAlarm()` retorna |
+| --- | --- |
+| Antes de qualquer chamada `setAlarm()` | `null` |
+| Depois de `setAlarm(time)` | O horário que o código definiu |
+| Dentro de `alarm()` | `null`, a menos que o handler tenha definido um novo alarme |
+| Entre duas execuções que falham | O horário da próxima nova tentativa |
+| Depois de uma execução bem-sucedida | `null`, a menos que o handler tenha definido um novo alarme |
+| Depois da sétima execução que falha | `null` |
+| Depois de `deleteAlarm()` ou `deleteAll()` | `null` |
+
+Como `getAlarm()` não é `null` entre execuções que falham, um código que define um alarme apenas quando o resultado é `null` não define nada nesse intervalo. Por exemplo, um objeto agrupa corpos de requisição em lotes. Um corpo armazenado entre duas execuções que falham entra no lote da próxima nova tentativa. Depois da sétima execução que falha, os corpos permanecem armazenados até que uma nova requisição defina um novo alarme.
+
+---
+
+## Novas tentativas
+
+Quando o método `alarm()` de um Durable Object lança um erro, a Azion o executa de novo. As novas tentativas ocorrem depois de 2, 4, 8, 16, 32 e 64 segundos. Um alarme que falha é executado no máximo sete vezes: a primeira execução e seis novas tentativas.
+
+| Execução | Começa | `retryCount` | `isRetry` |
+| --- | --- | --- | --- |
+| 1 | No horário do alarme | 0 | `false` |
+| 2 | 2 segundos depois da execução 1 | 1 | `true` |
+| 3 | 4 segundos depois da execução 2 | 2 | `true` |
+| 4 | 8 segundos depois da execução 3 | 3 | `true` |
+| 5 | 16 segundos depois da execução 4 | 4 | `true` |
+| 6 | 32 segundos depois da execução 5 | 5 | `true` |
+| 7 | 64 segundos depois da execução 6 | 6 | `true` |
+
+Uma execução que a Azion interrompe no limite de tempo de CPU ou de memória da Function conta como uma execução que falha. A Azion então executa o handler de novo.
+
+Depois da sétima execução que falha, a Azion descarta o alarme, e `getAlarm()` retorna `null`. Para manter o trabalho além das novas tentativas, capture dentro do handler os erros de que o código consegue se recuperar. Depois, defina um novo alarme quando o trabalho precisar continuar. Registre `alarmInfo.retryCount` no log para ver quantas execuções falharam.
+
+---
+
+## Execuções repetidas
+
+A Azion entrega o alarme de um Durable Object pelo menos uma vez. Por isso, o handler pode ser executado mais de uma vez para um mesmo alarme. Escreva um handler que seja seguro executar de novo.
+
+Por exemplo, um handler envia ao upstream um lote de corpos armazenados e depois os exclui. Quando uma execução falha depois que o servidor upstream aceitou o lote, a nova tentativa envia os mesmos corpos de novo.
+
+---
+
+## Remoção do alarme
+
+`ctx.storage.deleteAlarm()` remove o alarme de um Durable Object, então a Azion não chama `alarm()` para esse alarme. Depois da chamada, `getAlarm()` retorna `null`.
+
+`ctx.storage.deleteAll()` também remove o alarme, junto com todas as chaves e todas as tabelas SQL do objeto. Para agendar o trabalho de novo depois de qualquer uma das duas chamadas, chame `ctx.storage.setAlarm(time)`.
+
+---
+
+## Alarmes e a instância em memória
+
+O alarme de um Durable Object permanece quando a Azion descarta a instância do objeto em memória, assim como os dados armazenados do objeto.
+
+Um alarme é um evento do objeto, assim como uma chamada fetch ou uma chamada de método RPC. Quando o alarme vence e o objeto não tem instância em memória, a Azion cria uma nova instância, executa o construtor e depois chama `alarm()`. Nesse caso, os campos em memória são perdidos, então o handler lê o trabalho dele em `ctx.storage`, e não em campos da instância. Para o tempo de vida de uma instância, consulte [Durable Objects API](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#tempo-de-vida-da-instancia).
+
+---
+
+## Limites
+
+Cada Durable Object tem um alarme, e a Azion faz seis novas tentativas de um handler `alarm()` que falha. Uma execução do handler pode durar até 15 minutos. Para cada limite e o que acontece acima dele, consulte [Limites de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/limites/#limites-de-alarmes).
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Agende trabalho em um Durable Object com alarmes" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/agendar-trabalho-em-um-durable-object-com-alarmes/">Os passos que definem um alarme, fazem o trabalho no handler e tratam uma execução que falha.</DocItem>
+  <DocItem title="Durable Objects API" href="/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#alarmes">A assinatura e o valor de retorno de cada método de alarme de ctx.storage.</DocItem>
+  <DocItem title="Limites de Durable Objects" href="/pt-br/documentacao/plataforma/durable-objects/limites/#limites-de-alarmes">O número de alarmes por objeto, o tempo de execução de um handler e o número de novas tentativas.</DocItem>
+  <DocItem title="Solucione problemas de Durable Objects" href="/pt-br/documentacao/plataforma/durable-objects/solucao-de-problemas/#alarmes">O que verificar quando um alarme não é executado.</DocItem>
+</ItemList>
+</FrameBox>

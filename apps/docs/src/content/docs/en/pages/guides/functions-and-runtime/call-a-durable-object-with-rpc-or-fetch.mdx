@@ -1,0 +1,201 @@
+---
+title: Call a Durable Object with RPC or fetch
+description: >-
+  Call a method of a Durable Object with RPC, send it an HTTP request with
+  stub.fetch(), and handle the errors of the call in a Function.
+meta_tags: 'durable objects, rpc, stub, stub.fetch, rpctarget, datacloneerror, request.metadata, error.remote, do_unknown_class, functions'
+namespace: docs_guides_call_a_durable_object_with_rpc_or_fetch
+permalink: /documentation/guides/application-development/functions-and-runtime/call-a-durable-object-with-rpc-or-fetch/
+---
+
+import DocCardGroup from '@aziontech/webkit/doc-card-group'
+import DocCard from '@aziontech/webkit/doc-card'
+
+You can call the code of a [Durable Object](/en/documentation/platform/durable-objects/) from a [Function](/en/documentation/platform/functions/) with a remote procedure call (RPC) or with `stub.fetch()`. Both go through a stub, the value that sends calls to one object.
+
+An RPC call runs a method of the class and returns its value. `stub.fetch()` sends an HTTP request to the object and returns a `Response`. Use `stub.fetch()` to stream a body or to pass a WebSocket upgrade. RPC needs a class that extends `DurableObject`, and a class that does not extend it answers `stub.fetch()` only.
+
+This page uses the terms binding, namespace, and stub. For their definitions, refer to [Glossary](/en/documentation/platform/durable-objects/glossary/).
+
+---
+
+## Prerequisites
+
+- A deployed Function that exports the class, and a binding that names the class. To create the binding, refer to [Bind a Durable Object class to a Function](/en/documentation/guides/application-development/functions-and-runtime/bind-a-durable-object-class-to-a-function/).
+- A stub for the object to call. To get one, refer to [Address a Durable Object by name or ID](/en/documentation/guides/application-development/functions-and-runtime/address-a-durable-object-by-name-or-id/).
+
+Each sample on this page is a complete Function with its own binding key: `ROOMS`, `LOCATION`, or `COUNTERS`. The section of each sample states the value of its binding.
+
+---
+
+## Call a method with RPC
+
+A remote procedure call (RPC) runs a method of an object through a stub and returns its result. Write it as `await stub.method(args)`. The class must extend `DurableObject`, which the Function imports from the `azion:durable_objects` module.
+
+To call a method through a stub, with a binding whose key is `ROOMS` and whose value is `durable-object:Room`:
+
+```javascript
+import { DurableObject, RpcTarget } from "azion:durable_objects";
+
+export class Session extends RpcTarget {
+  constructor(room, userName) {
+    super();
+    this.room = room;
+    this.userName = userName;
+  }
+
+  async greet() {
+    return this.room.greet(this.userName);
+  }
+}
+
+export class Room extends DurableObject {
+  async join(userName) {
+    return new Session(this, userName);
+  }
+
+  async greet(userName) {
+    return `Hello, ${userName}!`;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const stub = env.ROOMS.getByName("lobby");
+    const session = stub.join("world");
+    const greeting = await session.greet();
+    (await session)[Symbol.dispose]?.();
+    return new Response(greeting);
+  },
+};
+```
+
+The Function answers with `Hello, world!`. `join()` returns a `Session`, which extends `RpcTarget`, so the caller gets a stub for it. The code calls `session.greet()` on that result before it awaits the result. `[Symbol.dispose]()` then disposes of the returned stub.
+
+These rules apply to an RPC call:
+
+- **Public methods.** Every public method of the class is callable through a stub, including a method whose name starts with `_`. Declare each helper method as `#private`.
+- **Missing methods.** A call to a method that the class does not have, or to a `#private` method, rejects with `TypeError: The RPC receiver does not implement the method "<name>".`
+- **Values that cross.** Strings, numbers, `bigint`, `Date`, `Map`, `Set`, typed arrays, and nested JavaScript objects cross by value. A function or an `RpcTarget` crosses as a stub. A `Response` with a buffered body crosses too.
+- **Values that do not cross.** A `Blob`, a `URL`, and a `Response` with a streaming body each throw a `DataCloneError`.
+
+The three `DataCloneError` messages, in that order, are:
+
+```text
+Blob cannot cross Durable Object RPC yet.
+Could not serialize object of type "URL". This type does not support serialization.
+A Response with a streaming body cannot cross Durable Object RPC yet. Buffer the body first, for example with arrayBuffer().
+```
+
+To send the bytes of a `Blob`, pass a `Uint8Array` or use `stub.fetch()`. To check any other value, refer to [Types that cross RPC](/en/documentation/devtools/runtime/api-reference/durable-objects/#types-that-cross-rpc).
+
+---
+
+## Send an HTTP request to the object
+
+`stub.fetch()` sends a request to the `fetch(request)` method of the class. It resolves to a `Response` with the status, the headers, and the body that the object returned.
+
+To pass the incoming request to an object, with a binding whose key is `LOCATION` and whose value is `durable-object:Location`:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    const stub = env.LOCATION.getByName("A");
+    const response = await stub.fetch(request);
+    return new Response(await response.text());
+  },
+};
+
+export class Location extends DurableObject {
+  async fetch(request) {
+    const previous = this.location ?? "none";
+    this.location = request.metadata?.geoip_city ?? "unknown";
+    return new Response(
+      `Previous location ${previous}, new location ${this.location}`
+    );
+  }
+}
+```
+
+The first request answers with `Previous location none, new location` and the value of `geoip_city` for that request. The object keeps the city in a field of the instance, so a new instance starts again at `none`. For more information, refer to [Instance lifetime](/en/documentation/devtools/runtime/api-reference/durable-objects/#instance-lifetime).
+
+These rules apply to the request and to the response:
+
+- **URL.** Pass a `Request` or an absolute URL. A relative URL throws `TypeError: Invalid URL`, for example `TypeError: Invalid URL: '/echo?x=1'`.
+- **Status and headers.** The status and the headers that the object returns come back unchanged. Azion does not follow a redirect, so a `302` reaches your code as a `302`.
+- **Streamed body.** When the object returns a `Response` whose body is a `ReadableStream`, the body arrives in chunks. Read the chunks from `response.body`.
+- **WebSocket upgrade.** To open a WebSocket to an object, pass the upgrade request with `stub.fetch(request)`. To accept the socket in the object, refer to [Run a WebSocket server in a Durable Object](/en/documentation/guides/application-development/functions-and-runtime/run-a-websocket-server-in-a-durable-object/).
+- **Metadata.** Pass the incoming `request` itself when the object needs `request.metadata`. It then holds the Azion fields of that request, such as `geoip_city` and `remote_addr`.
+- **Copies.** A copy made with `new Request(url, request)` arrives with `request.metadata` set to `undefined`. A URL string gives the same result.
+
+---
+
+## Handle the errors of a call
+
+A failed call throws an error in the Function. If the Function does not catch the error, the client gets status `500` with an empty body. Two properties of the error separate the cases: `error.code` and `error.remote`. Put the namespace method and the call inside one `try` block, and read both properties in `catch`.
+
+To handle each kind of error, with a binding whose key is `COUNTERS` and whose value is `durable-object:Counter`:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    try {
+      const stub = env.COUNTERS.getByName("A");
+      const count = await stub.increment();
+      return new Response(`count ${count}`);
+    } catch (error) {
+      console.error("Counter call failed", error);
+      if (error.code === "DO_UNKNOWN_CLASS") {
+        return failure(500, "COUNTERS names no exported class");
+      }
+      if (error.remote) {
+        return failure(500, "The call reached Counter and failed");
+      }
+      return failure(502, "The call to Counter failed");
+    }
+  },
+};
+
+function failure(status, text) {
+  return new Response(text, { status });
+}
+
+export class Counter extends DurableObject {
+  async increment(amount = 1) {
+    let value = (await this.ctx.storage.get("value")) || 0;
+    value += amount;
+    await this.ctx.storage.put("value", value);
+    return value;
+  }
+}
+```
+
+When the call works, the Function answers with `count` and the new value. Otherwise it logs the error with `console.error()` and answers with status `500` or `502` and a fixed text.
+
+The sample logs the error and returns a fixed message, never `error.message`. A stack trace appears in `error.message` only when `stub.fetch()` rejects. An error from an RPC call carries none. Use the same `try` and `catch` pattern for both kinds of call.
+
+These rules decide what the `catch` block gets:
+
+- **Unknown class.** A binding that names no class the Function exports throws on the first namespace method, with `error.code` set to `DO_UNKNOWN_CLASS`. Reading `env.COUNTERS` does not throw, so call `getByName()` inside `try`.
+- **Errors from a method.** An error that a method throws reaches the RPC caller with the same `name` and `message`. `error.remote` is `true` on it, and a custom `code` property crosses too.
+- **Other errors with `error.remote`.** `error.remote` is also `true` on some errors that no method throws. Two are a `TypeError`: for a missing method, and for a class that does not extend `DurableObject`. Another is the `DataCloneError` for a streaming `Response` that a method returns.
+- **Errors without `error.remote`.** `error.remote` is not set on the `DO_UNKNOWN_CLASS` error or on the error of a call on a disposed stub. It is also not set on the `DataCloneError` for a `Blob` or a `URL` in an argument.
+- **Errors from fetch.** An error thrown inside the `fetch()` method of the class makes `stub.fetch()` reject in the caller. The message of that `Error` carries the original message and a stack trace, and `error.remote` is not set. A class with no `fetch()` method gives the same kind of rejection, and its message starts with `TypeError: inst.fetch is not a function`. In both cases, `stub.fetch()` can resolve instead with a `502` whose body is `durable object owner unreachable`. That depends on where Azion runs the object. Check `response.status` as well as `catch`.
+- **Abort.** After `ctx.abort(reason)` in the object, the running call rejects with an `Error` whose message starts with the reason. `error.remote` is not set on it. Get a new stub from the namespace for the next call. That call reaches a new instance, and the stored data is intact.
+- **Returned stubs.** A stub that the object returned, such as the stub for an `RpcTarget`, moves when you pass it in another call. Call `dup()` first when you need to keep it. A call on a disposed stub throws `Error: RPC stub used after being disposed.`
+- **Retries.** Retry a call in your code only if the method is safe to run twice.
+
+For the value of `error.remote` on each error, refer to [Stub](/en/documentation/devtools/runtime/api-reference/durable-objects/#stub). For each error message with its cause and its fix, refer to [Troubleshoot Durable Objects](/en/documentation/platform/durable-objects/troubleshooting/).
+
+---
+
+## Next steps
+
+<DocCardGroup cols={2}>
+  <DocCard title="Run a WebSocket server in a Durable Object" href="/en/documentation/guides/application-development/functions-and-runtime/run-a-websocket-server-in-a-durable-object/" label="Accept in an object the WebSocket upgrade that stub.fetch() passes to it." />
+  <DocCard title="Durable Objects API" href="/en/documentation/devtools/runtime/api-reference/durable-objects/" label="Every member of a stub, the values that cross RPC, and the methods that a class answers." />
+</DocCardGroup>

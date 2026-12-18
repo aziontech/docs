@@ -1,0 +1,1151 @@
+---
+title: Durable Objects API
+description: >-
+  Consulte o módulo azion:durable_objects e as APIs de namespace, stub,
+  armazenamento, SQL, alarme e WebSocket que uma Function usa no Azion Runtime.
+meta_tags: 'durable objects, azion:durable_objects, runtime api, durable object namespace, stub, rpc, storage, sql, alarms, websocket'
+namespace: documentation_runtime_durable_objects
+permalink: /documentacao/devtools/runtime/api-reference/durable-objects/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+`azion:durable_objects` é o módulo que uma [Function](/pt-br/documentacao/plataforma/functions/) importa para definir e chamar os objetos de [Durable Objects](/pt-br/documentacao/plataforma/durable-objects/) no [Azion Runtime](/pt-br/documentacao/devtools/runtime/). Um Durable Object é um objeto de uma classe que a Function exporta. Cada objeto tem um ID e o próprio armazenamento.
+
+Esta página usa quatro termos:
+
+- **Binding.** Uma variável de ambiente da conta cujo valor é `durable-object:<ClassName>`.
+- **Namespace.** O valor que um binding dá em `env`.
+- **Stub.** O valor que envia chamadas a um único objeto.
+- **Evento.** Uma chamada a um objeto: uma chamada fetch, uma chamada de método RPC, um alarme ou uma chamada de handler de WebSocket.
+
+---
+
+## Exports do módulo
+
+`azion:durable_objects` exporta cinco nomes: `DurableObject`, `RpcTarget`, `RpcStub`, `env` e `waitUntil`. `DurableObject` não é um global, então uma Function o importa antes de declarar uma classe.
+
+Esta Function exporta uma classe que estende `DurableObject` e chama um dos métodos dela por meio de um binding com a chave `MY_DURABLE_OBJECT`:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export class MyDurableObject extends DurableObject {
+  async sayHello(name) {
+    return `Hello, ${name}!`;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const stub = env.MY_DURABLE_OBJECT.getByName("foo");
+    const greeting = await stub.sayHello("world");
+    return new Response(greeting);
+  },
+};
+```
+
+| Export | Tipo | O que é |
+| --- | --- | --- |
+| `DurableObject` | Classe | A classe base de uma classe que recebe chamadas RPC |
+| `RpcTarget` | Classe | A classe base de um objeto JavaScript que atravessa RPC por referência |
+| `RpcStub` | Classe | Um wrapper que transforma um objeto JavaScript ou uma função em um stub |
+| `env` | Objeto | Uma visão somente leitura das variáveis do evento atual |
+| `waitUntil` | Função | Uma forma de manter o evento atual aberto até que uma promise seja concluída |
+
+### RPC target
+
+`RpcTarget` é a classe base de um objeto JavaScript que atravessa RPC por referência. Um objeto JavaScript dessa classe, em um argumento ou em um resultado, chega como um stub. Uma chamada nesse stub é executada no objeto JavaScript original.
+
+### RPC stub
+
+`RpcStub` envolve um objeto JavaScript ou uma função em um stub. `new RpcStub(target)` retorna o stub. Quando `target` é `null` ou um valor primitivo, o construtor lança `TypeError: RpcStub requires an object or function.`
+
+### Env
+
+`env` é uma visão somente leitura das variáveis do evento atual. Ele recusa escritas, exclusões e definições de propriedade. Um binding lido nele é o mesmo namespace que o argumento `env` do handler dá. Um namespace lido no nível do módulo funciona: a Azion resolve a classe dele na primeira chamada de método.
+
+### Wait until
+
+`waitUntil(promise)` adiciona uma promise ao evento atual, e o evento só termina depois que a promise é concluída. A Azion registra uma rejeição em log com `console.error("waitUntil rejected", error)`. Sem um evento aberto, como no nível do módulo, a chamada lança `Error: Disallowed operation called within global scope.`
+
+---
+
+## Binding
+
+Um binding é uma variável de ambiente da conta cujo valor é `durable-object:<ClassName>`. Na Function, `env.<KEY>` passa a ser um namespace dessa classe, e o nome do construtor dele é `DurableObjectNamespace`. Para criar a variável, consulte [Vincule uma classe de Durable Object a uma Function](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/vincular-uma-classe-de-durable-object-a-uma-function/).
+
+Quatro regras decidem o que `env.<KEY>` contém:
+
+- **O prefixo diferencia maiúsculas de minúsculas.** Um valor que não começa exatamente com `durable-object:`, como `Durable-Object:MyDurableObject`, continua uma string em `env`.
+- **A classe é um export da Function.** A Function exporta a classe do seu módulo principal, e o nome da classe corresponde a `^[A-Za-z_$][\w$]*$`.
+- **O binding é visível para todas as Functions da conta.** A variável pertence à conta. Cada Function alcança apenas os objetos das classes que ela exporta.
+- **Uma classe desconhecida falha na primeira chamada de método.** Em uma Function que não exporta a classe, a leitura de `env.<KEY>` não lança erro. A primeira chamada de método do namespace lança um `Error` com `code` definido como `DO_UNKNOWN_CLASS`.
+
+O erro `DO_UNKNOWN_CLASS` tem esta mensagem, com o valor da variável no lugar de `durable-object:MyDurableObject`:
+
+```text
+durable-object:MyDurableObject names no Durable Object class of this function
+```
+
+`Azion.env.get("<KEY>")` retorna a string bruta da variável, como `durable-object:MyDurableObject`, e não um namespace. Para mais informações sobre variáveis, consulte [Variáveis de ambiente](/pt-br/documentacao/plataforma/functions/environment-variables/).
+
+---
+
+## Namespace
+
+Um namespace é o valor que um binding dá em `env`. Ele cria os IDs e os stubs de uma classe. Um nome dá o mesmo objeto em toda chamada, e um ID único é aleatório. Em uma Function implantada por meio da API v6, os objetos de um nome também pertencem a um Deployment, como [Publique código novo e mantenha os dados](/pt-br/documentacao/plataforma/durable-objects/primeiros-passos/v6/#publique-codigo-novo-e-mantenha-os-dados) descreve.
+
+Esta Function cria um objeto com um ID único em `POST /rooms` e alcança um objeto por nome ou por ID em `/rooms/<name-or-id>`:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/rooms") {
+      const id = env.ROOMS.newUniqueId();
+      return new Response(id.toString());
+    }
+
+    const name = url.pathname.slice("/rooms/".length);
+    let id;
+    try {
+      id = /^[0-9a-f]{64}$/.test(name)
+        ? env.ROOMS.idFromString(name)
+        : env.ROOMS.idFromName(name);
+    } catch {
+      return new Response("Unknown room", { status: 404 });
+    }
+    const stub = env.ROOMS.get(id);
+    return new Response(await stub.describe());
+  },
+};
+
+export class Room extends DurableObject {
+  async describe() {
+    const id = this.ctx.id;
+    return id.name ?? `unnamed room ${id.toString()}`;
+  }
+}
+```
+
+### Métodos
+
+Todo método de namespace é síncrono. Nenhum deles chama o objeto.
+
+| Método | Assinatura | Retorna |
+| --- | --- | --- |
+| `idFromName` | `idFromName(name)` | O ID de `name` |
+| `idFromString` | `idFromString(id)` | O ID que a string codifica, sem nome |
+| `newUniqueId` | `newUniqueId()` | Um ID aleatório, sem nome |
+| `get` | `get(id)` | Um stub para o objeto com esse ID |
+| `getByName` | `getByName(name)` | Um stub para o objeto com esse nome |
+
+### ID from name
+
+`idFromName` deriva um ID de um nome. O mesmo nome dá o mesmo ID no mesmo namespace, e o mesmo nome em outro namespace dá outro ID. A Azion converte `name` com `String()`.
+
+### ID from string
+
+`idFromString` interpreta os 64 dígitos hexadecimais que `id.toString()` retorna. Ele aceita os dígitos em maiúsculas ou minúsculas e retorna um ID em minúsculas. Ele lança um `TypeError` em dois casos:
+
+| Mensagem | Causa |
+| --- | --- |
+| `Invalid Durable Object ID: must be 64 hex digits` | A string não tem 64 dígitos hexadecimais |
+| `Durable Object ID is not valid for this namespace` | O ID pertence a outro namespace |
+
+### New unique ID
+
+`newUniqueId` retorna um ID aleatório, então um cliente não consegue derivá-lo de um nome. Entregue ao cliente a string de `id.toString()` e reconstrua o ID depois com `idFromString`.
+
+### Get
+
+`get` retorna um stub para um ID deste namespace. Ele lança `TypeError: Durable Object ID is not valid for this namespace` para qualquer outro valor.
+
+### Get by name
+
+`getByName` retorna o mesmo stub que `get(idFromName(name))`. Um nome com mais de 1024 bytes em UTF-8 ainda alcança o objeto dele, mas `stub.name` e `ctx.id.name` são `undefined` para ele.
+
+---
+
+## ID
+
+Um ID é um `DurableObjectId`: o valor que identifica um objeto em um namespace. A forma de texto dele tem 64 dígitos hexadecimais. Um namespace retorna um ID de `idFromName`, `idFromString` ou `newUniqueId`, e o objeto lê o próprio ID como `ctx.id`.
+
+### Membros
+
+Um ID tem dois métodos e uma propriedade:
+
+| Membro | Assinatura | Retorna |
+| --- | --- | --- |
+| `toString` | `toString()` | Os 64 dígitos hexadecimais do ID |
+| `equals` | `equals(other)` | `true` quando `other` é um ID com o mesmo valor |
+| `name` | `name` | O nome do ID, ou `undefined` |
+
+`name` contém o nome passado para `idFromName` ou `getByName`. Ele é `undefined` para um ID de `newUniqueId` ou de `idFromString`, e para um nome com mais de 1024 bytes em UTF-8.
+
+---
+
+## Classe
+
+Uma classe de Durable Object é uma classe que a Function exporta do seu módulo principal e que um binding nomeia. Cada ID dá um objeto da classe, e a Azion chama a instância desse objeto uma vez para cada evento.
+
+Uma classe que estende `DurableObject` responde a todos os tipos de evento. Uma classe que não estende `DurableObject` responde apenas a `fetch`: `stub.fetch()` funciona, e uma chamada RPC lança um `TypeError` com esta mensagem:
+
+```text
+The receiving Durable Object does not support RPC, because its class was not declared with `extends DurableObject`. In order to enable RPC, make sure your class extends the special class `DurableObject`, which can be imported from the module "azion:durable_objects".
+```
+
+### Membros
+
+A Azion chama estes membros da classe, uma chamada para cada evento:
+
+| Membro | Assinatura | A Azion o chama |
+| --- | --- | --- |
+| `constructor` | `constructor(ctx, env)` | Quando cria uma instância |
+| `fetch` | `fetch(request)` | Para cada chamada `stub.fetch()` |
+| `alarm` | `alarm(alarmInfo)` | Quando o alarme do objeto vence |
+| `webSocketMessage` | `webSocketMessage(ws, message)` | Para cada mensagem em um socket hibernável |
+| `webSocketClose` | `webSocketClose(ws, code, reason, wasClean)` | Quando o cliente fecha um socket hibernável ou se desconecta. Também para `1007` quando a classe não tem `webSocketError` |
+| `webSocketError` | `webSocketError(ws, error)` | Quando a Azion fecha um socket hibernável com `1002`, `1007`, `1009` ou `1013` |
+| Qualquer outro método público | `method(...args)` | Para cada chamada RPC com esse nome em um stub |
+
+### Construtor
+
+`constructor(ctx, env)` da classe base armazena `ctx` como `this.ctx` e `env` como `this.env`. Uma subclasse que declara um construtor chama `super(ctx, env)` primeiro. Se o construtor lançar um erro, o evento falha, e o próximo evento cria uma nova instância.
+
+#### Parâmetros
+
+A Azion passa dois argumentos para o construtor:
+
+| Parâmetro | Tipo | O que contém |
+| --- | --- | --- |
+| `ctx` | `DurableObjectState` | O objeto de estado deste Durable Object |
+| `env` | Objeto | As variáveis, com um namespace para cada binding |
+
+Um objeto pode chamar outro objeto: ele lê o namespace em `this.env` e chama um stub, como uma Function faz.
+
+### Fetch
+
+`fetch(request)` recebe um novo `Request` com a URL, o método, os headers, o corpo e o signal da requisição que quem chama passou para `stub.fetch()`. Ele retorna um `Response`. Para qualquer outro valor de retorno, quem chama recebe o status `200` com `String(value)` como corpo.
+
+Quatro detalhes da requisição e da resposta valem para toda chamada:
+
+- **Corpo.** Uma requisição `GET` ou `HEAD`, ou uma requisição com corpo vazio, tem um corpo `null`. Para uma requisição `HEAD`, quem chama recebe um corpo vazio.
+- **Signal.** `request.signal` é abortado com `Error("The client has disconnected")` quando quem chama se desconecta.
+- **Metadados.** `request.metadata` é uma propriedade somente leitura com os metadados da Azion da requisição de quem chama. Ela é `undefined` quando essa requisição não tem nenhum.
+- **Erros.** Se `fetch` lançar um erro, `stub.fetch()` rejeita em quem chama com um `Error`, ou resolve com o status `502` e o corpo `durable object owner unreachable`. A mensagem do `Error` carrega a mensagem original e um stack trace. O resultado que quem chama recebe depende de onde a Azion executa o objeto, então confira `response.status` além do `catch`.
+
+Quando a classe não tem um método `fetch`, `stub.fetch()` falha das mesmas duas formas. A mensagem do `Error` começa com `TypeError: inst.fetch is not a function`.
+
+### Alarm
+
+`alarm(alarmInfo)` é executado quando vence o alarme que o objeto definiu com `ctx.storage.setAlarm()`. Um retorno ou uma promise resolvida é um sucesso, e a Azion então exclui o alarme, a menos que o handler tenha definido um novo. Se o handler lançar um erro, a Azion o executa de novo, até seis vezes. Uma execução do handler pode durar até 15 minutos.
+
+Este é o argumento `alarmInfo` de uma primeira execução:
+
+```json
+{
+  "scheduledTime": 1797458663000,
+  "retryCount": 0,
+  "isRetry": false
+}
+```
+
+#### Propriedades
+
+`alarmInfo` tem três propriedades:
+
+| Propriedade | Tipo | O que contém |
+| --- | --- | --- |
+| `scheduledTime` | número | Um horário, como um timestamp Unix em milissegundos |
+| `retryCount` | número | O número de execuções que falharam até o momento |
+| `isRetry` | booleano | `true` quando `retryCount` é maior que 0 |
+
+Em uma primeira execução, `scheduledTime` é o horário que o objeto passou para `setAlarm()`. Em uma nova tentativa, ele é o horário dessa nova tentativa, e não o horário que o código definiu. Para saber o horário original em uma nova tentativa, guarde esse horário no armazenamento quando o código definir o alarme.
+
+### Handlers de WebSocket
+
+`webSocketMessage`, `webSocketClose` e `webSocketError` recebem os eventos de um socket hibernável, que é um socket aceito com `ctx.acceptWebSocket()`. A Azion não os chama para um socket aceito com `ws.accept()`.
+
+| Handler | Argumentos |
+| --- | --- |
+| `webSocketMessage` | `ws` e `message`: uma string para um frame de texto, um `ArrayBuffer` para um frame binário |
+| `webSocketClose` | `ws`, o `code` de fechamento, o `reason` de fechamento e `wasClean` |
+| `webSocketError` | `ws` e um `Error`. A mensagem dele é `WebSocket closed abnormally` para `1007`, e o motivo de fechamento para os outros códigos |
+
+`wasClean` é `true` quando o handshake de fechamento terminou. Por exemplo, quando um cliente fecha com o código `4001` e o motivo `bob leaves`, a Azion chama `webSocketClose(ws, 4001, "bob leaves", true)`.
+
+Quando o cliente se desconecta sem um frame de fechamento, a Azion chama `webSocketClose` com o código `1006` e `wasClean` definido como `false`. A classe recebe essa chamada também quando tem `webSocketError`. A Azion não chama `webSocketClose` depois de `webSocketError` para o mesmo socket. Sem `webSocketError`, um fechamento com `1007` chama `webSocketClose`, e um fechamento com `1002`, `1009` ou `1013` não chama nenhum handler. Remova o estado de um socket em `webSocketClose`, e faça o mesmo em `webSocketError` para os fechamentos que a Azion inicia.
+
+Um erro que um handler lança vai para o log da Function, e o socket continua aberto. A linha do log é `Durable Object webSocketMessage: <error>`, com o nome do handler que lançou o erro. Um handler `webSocketClose` executado por mais de 5 segundos encerra a conexão sem um frame de fechamento.
+
+### Métodos RPC
+
+Todo método público de uma classe que estende `DurableObject` pode ser chamado por meio de um stub, próprio ou herdado, qualquer que seja o nome dele. Um método cujo nome começa com `_` também pode ser chamado. Um método `#private` não é alcançável, então declare cada método auxiliar como `#private`.
+
+Cada chamada RPC é executada como um evento próprio. Uma chamada do objeto para ele mesmo, ou de volta para quem o chamou, não causa deadlock. Uma chamada a um método que a classe não tem, ou a um método `#private`, lança `TypeError: The RPC receiver does not implement the method "<name>".`
+
+---
+
+## Objeto de estado
+
+O objeto de estado é o `DurableObjectState` que a Azion passa para o construtor como `ctx`. A classe base o armazena como `this.ctx`. Ele dá ao objeto o seu ID, o seu armazenamento, o controle sobre eventos concorrentes e os seus sockets hibernáveis.
+
+Esta classe carrega um total do armazenamento no construtor, dentro de `ctx.blockConcurrencyWhile()`, para que nenhum evento seja executado antes de o campo ser definido:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export class Visits extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.total = (await ctx.storage.get("total")) ?? 0;
+    });
+  }
+
+  async hit() {
+    this.total += 1;
+    await this.ctx.storage.put("total", this.total);
+    return this.total;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const total = await env.VISITS.getByName("home").hit();
+    return new Response(`Visits: ${total}`);
+  },
+};
+```
+
+### Membros
+
+`ctx` tem 10 membros:
+
+| Membro | Assinatura | O que faz |
+| --- | --- | --- |
+| `id` | `id` | Contém o ID do objeto |
+| `storage` | `storage` | Contém o armazenamento do objeto |
+| `blockConcurrencyWhile` | `blockConcurrencyWhile(callback)` | Executa `callback` enquanto nenhum outro evento chega ao objeto |
+| `waitUntil` | `waitUntil(promise)` | Mantém o evento atual aberto até que `promise` seja concluída |
+| `abort` | `abort(reason)` | Descarta a instância e rejeita os eventos em execução dela |
+| `acceptWebSocket` | `acceptWebSocket(ws, tags)` | Aceita um socket como hibernável |
+| `getWebSockets` | `getWebSockets(tag)` | Retorna os sockets hibernáveis do objeto |
+| `setWebSocketAutoResponse` | `setWebSocketAutoResponse(pair)` | Define a resposta automática do objeto |
+| `getWebSocketAutoResponse` | `getWebSocketAutoResponse()` | Retorna a resposta automática, ou `null` |
+| `getWebSocketAutoResponseTimestamp` | `getWebSocketAutoResponseTimestamp(ws)` | Retorna o horário da última resposta automática em um socket |
+
+`ctx.id.name` é o nome quando quem chama alcançou o objeto com `idFromName` ou `getByName`. Ele é `undefined` para um objeto alcançado por um ID único e para um nome com mais de 1024 bytes em UTF-8. Os cinco membros de WebSocket estão descritos em [Conexões WebSocket](#conexoes-websocket).
+
+### Block concurrency
+
+`blockConcurrencyWhile(callback)` executa `callback` enquanto nenhum outro evento chega ao objeto e retorna uma promise do resultado do callback. Timers e respostas de `fetch()` de outros eventos também esperam. A Azion chama `callback` sem `this`.
+
+Se o callback lançar um erro, a chamada relança o erro e a Azion descarta a instância. A Azion também descarta a instância quando o callback é executado por mais de 30 segundos. A chamada lança erro em mais três casos:
+
+| Mensagem | Causa |
+| --- | --- |
+| `TypeError: blockConcurrencyWhile() requires a function` | `callback` não é uma função |
+| `Error: blockConcurrencyWhile() calls are nested too deeply.` | As chamadas se aninham em mais de 64 níveis |
+| `Error: A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.` | O callback foi executado por mais de 30 segundos |
+
+Um método que lê um valor armazenado e depois o escreve, sem nenhuma chamada `fetch()` de saída entre a leitura e a escrita, não perde nenhuma atualização. Esse método não precisa de lock. Enquanto um método aguarda um `fetch()` de saída, outro evento pode ser executado. Leia o estado de novo depois desse `await`.
+
+### Wait until
+
+`ctx.waitUntil(promise)` adiciona uma promise ao evento atual. Ele não atrasa a resposta do handler, e o evento termina depois que a promise é concluída. Sem um evento aberto, como em um timer executado depois que o evento terminou, a chamada não tem efeito. Ela não lança erro e não espera a promise.
+
+### Abort
+
+`ctx.abort(reason)` descarta a instância de propósito. Os eventos em execução do objeto rejeitam com um `Error`. A mensagem dele começa com o motivo, que é a mensagem de um `Error` ou `String(reason)` para qualquer outro valor. Quem chama recebe a rejeição mesmo quando o handler captura o erro que `abort()` lança.
+
+A próxima chamada ao objeto alcança uma nova instância, e os dados armazenados ficam intactos. Um handler que sobrevive ao abort e lê ou escreve no armazenamento recebe `Error: Durable Object storage is closed: the object was reset`, também por meio de `ctx.storage.sql` e `ctx.storage.kv`. Quando a Azion para o objeto, a mensagem termina com `the object was stopped`.
+
+---
+
+## Armazenamento
+
+`ctx.storage` é o armazenamento de um objeto: uma API de chave-valor, um alarme e um banco de dados SQL. Os dados armazenados são mantidos quando a Azion descarta a instância do objeto. Para saber como o armazenamento de um objeto se comporta, consulte [Armazenamento](/pt-br/documentacao/plataforma/durable-objects/armazenamento/).
+
+Esta classe mantém um registro para cada item sob o prefixo `item:`, lista os registros e os move para um pedido dentro de uma transação:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+const key = (sku) => `item:${sku}`;
+
+export class Cart extends DurableObject {
+  async add(sku, quantity) {
+    const item = { sku, quantity, addedAt: new Date() };
+    await this.ctx.storage.put(key(sku), item);
+  }
+
+  async items() {
+    const items = await this.ctx.storage.list({
+      prefix: "item:",
+      limit: 100,
+    });
+    return [...items.values()];
+  }
+
+  async quantities(skus) {
+    const found = await this.ctx.storage.get(skus.map(key));
+    return [...found.values()].map((i) => [i.sku, i.quantity]);
+  }
+
+  async remove(skus) {
+    return this.ctx.storage.delete(skus.map(key));
+  }
+
+  async checkout(orderId) {
+    return this.ctx.storage.transaction(async (txn) => {
+      const items = await txn.list({ prefix: "item:" });
+      await txn.put(`order:${orderId}`, [...items.values()]);
+      await txn.delete([...items.keys()]);
+      return items.size;
+    });
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const cart = env.CARTS.getByName("cart-42");
+    await cart.add("sku-1", 2);
+    return Response.json(await cart.items());
+  },
+};
+```
+
+### Membros
+
+`ctx.storage` tem estes membros:
+
+| Membro | Assinatura | Retorna |
+| --- | --- | --- |
+| `get` | `get(key)` | Uma promise do valor, ou de `undefined` |
+| `get` | `get(keys)` | Uma promise de um `Map` das chaves que existem |
+| `put` | `put(key, value)` | Uma promise de `undefined` |
+| `put` | `put(entries)` | Uma promise de `undefined` |
+| `delete` | `delete(key)` | Uma promise de `true` quando a chave existia |
+| `delete` | `delete(keys)` | Uma promise do número de chaves excluídas |
+| `list` | `list(options)` | Uma promise de um `Map` na ordem das chaves |
+| `deleteAll` | `deleteAll()` | Uma promise de `undefined` |
+| `sync` | `sync()` | Uma promise de `undefined` |
+| `transaction` | `transaction(callback)` | Uma promise do resultado do callback |
+| `transactionSync` | `transactionSync(callback)` | O valor que o callback retorna |
+| `getAlarm`, `setAlarm`, `deleteAlarm` | Consulte [Alarmes](#alarmes) | Consulte [Alarmes](#alarmes) |
+| `sql` | `sql` | A interface SQL. Consulte [SQL](#sql) |
+| `kv` | `kv` | A interface síncrona de chave-valor |
+
+### Chaves e valores
+
+As chaves são strings e são ordenadas na ordem de bytes em UTF-8. A Azion converte uma chave numérica em string, então `put(1, value)` armazena a chave `"1"`, e `"10"` fica antes de `"9"` na ordem. Preencha os números até uma mesma largura se você os listar em ordem. A string vazia é uma chave válida, e uma chave `Symbol` lança erro.
+
+Os valores são clones estruturados, então um valor armazenado volta com os mesmos tipos:
+
+| Valor | Resultado |
+| --- | --- |
+| `Map`, `Set`, `Uint8Array`, `bigint`, `Date`, `null` e valores com ciclos | Armazenado |
+| `undefined` | Nenhum erro. `get` retorna `undefined` para a chave |
+| Um stub de `namespace.get()` | Armazenado |
+| `URL`, `Headers`, `Request`, `Response`, `Blob` e as outras classes nativas | `DataCloneError` |
+| Uma função | `DataCloneError` |
+| Um stub recebido por RPC, ou um `RpcTarget` | `DataCloneError` |
+
+A mensagem para uma classe nativa nomeia a classe: `Could not serialize object of type "URL". This type does not support serialization.` A mensagem para uma função carrega o código-fonte dela, como `() => 1 could not be cloned.`
+
+Um valor armazenado contém no máximo 2.200.000 bytes. Um `put()` de um valor maior lança `Error: storage.put: string or blob too big`. Para mais informações, consulte [Limites de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/limites/).
+
+### Get
+
+`get(key)` lê uma chave e retorna o valor dela, ou `undefined` quando a chave não existe. `get(keys)` lê um array de chaves e retorna um `Map`. O `Map` deixa de fora as chaves que não existem, contém uma chave repetida uma única vez e é vazio para um array vazio.
+
+### Put
+
+`put(key, value)` escreve uma chave. `put(entries)` escreve cada entrada de um `Map` ou de um objeto JavaScript simples, e um `Map` ou objeto vazio não faz nada. Se uma entrada não puder ser codificada, a Azion não armazena nenhuma delas.
+
+Um array não é uma lista de entradas. A Azion o trata como um objeto JavaScript com as chaves `"0"`, `"1"` e assim por diante.
+
+### Delete
+
+`delete(key)` retorna `true` quando a chave existia e `false` quando não existia. `delete(keys)` retorna o número de chaves que excluiu, que é 0 para um array vazio.
+
+### List
+
+`list(options)` retorna um `Map` de chaves e valores em ordem crescente de chave. Sem opções, ele retorna todas as chaves do objeto. Toda opção é opcional:
+
+| Opção | Tipo | O que faz |
+| --- | --- | --- |
+| `prefix` | string | Retorna apenas as chaves com esse prefixo. Combina com as opções de intervalo |
+| `start` | string | Define a primeira chave, incluída |
+| `startAfter` | string | Começa depois dessa chave |
+| `end` | string | Define a última chave, não incluída |
+| `limit` | número | Define o número máximo de chaves a retornar. O método não tem limite máximo |
+| `reverse` | booleano | Retorna as chaves em ordem decrescente. Com `limit`, retorna as últimas chaves |
+
+`list()` lança um `Error` quando uma opção tem o tipo errado:
+
+| Mensagem | Causa |
+| --- | --- |
+| `storage.list: options.limit must be a whole number` | `limit` é uma string, uma fração ou um número negativo |
+| `storage.list: options.reverse must be a boolean` | `reverse` não é um booleano |
+| `storage.list: options.<name> must be a string` | `start`, `end`, `startAfter` ou `prefix` não é uma string, com o nome dela no lugar de `<name>` |
+| `storage.list: options must be an object` | `options` é um primitivo, como uma string |
+
+### Delete all
+
+`deleteAll()` exclui todas as chaves, o alarme e todas as tabelas e views SQL do objeto. Dentro de `transaction()` ou de `transactionSync()`, ele lança `Error: deleteAll: cannot start a transaction within a transaction`.
+
+### Sync
+
+`sync()` retorna uma promise que resolve para `undefined` depois que a Azion aplica as chamadas `put()` na fila.
+
+### Transações
+
+`transaction(callback)` executa um callback assíncrono em uma transação. O callback recebe `txn`, que tem os métodos de `ctx.storage` mais `rollback()`. A transação é confirmada quando o callback retorna, e `transaction()` resolve para o resultado do callback. Ela é revertida quando o callback lança um erro ou chama `txn.rollback()`, e relança o erro do callback.
+
+Mais três regras se aplicam a uma transação:
+
+- `txn.get()` e `txn.list()` retornam as escritas e as exclusões da transação.
+- As transações em um mesmo armazenamento são executadas uma após a outra, e uma chamada `transaction()` dentro de um callback é aninhada.
+- `txn.put()` lança `DataCloneError` na chamada, e não na confirmação.
+
+`transactionSync(callback)` executa um callback síncrono, como várias chamadas `sql.exec()`, em uma transação. Ela é confirmada quando o callback retorna e devolve o valor que o callback retorna. Ela é revertida e relança o erro quando o callback lança um erro.
+
+Uma chamada `rollback()` fora de uma transação lança `TypeError: rollback() must be called on a transaction`.
+
+### Métodos de chave-valor síncronos
+
+`ctx.storage.kv` é uma interface síncrona para as mesmas chaves que os métodos assíncronos leem e escrevem.
+
+| Método | Assinatura | Retorna |
+| --- | --- | --- |
+| `get` | `kv.get(key)` | O valor, ou `undefined` |
+| `put` | `kv.put(key, value)` | Nada |
+| `delete` | `kv.delete(key)` | `true` quando a chave existia |
+| `list` | `kv.list(options)` | Um iterador de pares `[key, value]` |
+
+`kv.list()` recebe as opções de `list()` e lança os mesmos erros, com o prefixo `storage.kv.list:` no lugar de `storage.list:`. Apenas um iterador de `kv.list()` pode existir por vez. Uma leitura de um iterador depois de uma segunda chamada `kv.list()` lança este erro:
+
+```text
+kv.list() iterator was invalidated because a new call to kv.list() was started. Only one kv.list() iterator can exist at a time.
+```
+
+---
+
+## Alarmes
+
+Um alarme é um horário que um objeto define com `ctx.storage.setAlarm()`. Quando o alarme vence, a Azion chama o método `alarm()` da classe, sem nenhuma requisição para iniciá-lo. Cada objeto tem um alarme. Para saber como um alarme se comporta, consulte [Alarmes](/pt-br/documentacao/plataforma/durable-objects/alarmes/).
+
+Esta Function armazena o corpo de cada requisição em um objeto. O objeto define um alarme 10 segundos depois do primeiro corpo. Quando o alarme é executado, o objeto envia todos os corpos armazenados ao upstream como um único lote:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    return env.BATCHER.getByName("main").fetch(request);
+  },
+};
+
+export class Batcher extends DurableObject {
+  async fetch(request) {
+    const key = `${Date.now()}:${crypto.randomUUID()}`;
+    await this.ctx.storage.put(key, await request.text());
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + 10_000);
+    }
+    return Response.json({ queued: key });
+  }
+
+  async alarm(alarmInfo) {
+    if (alarmInfo.isRetry) {
+      console.log(`alarm retry ${alarmInfo.retryCount}`);
+    }
+    const batch = await this.ctx.storage.list();
+    const response = await fetch("https://example.com/upstream", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify([...batch.values()]),
+    });
+    if (!response.ok) {
+      throw new Error(`upstream answered ${response.status}`);
+    }
+    await this.ctx.storage.delete([...batch.keys()]);
+  }
+}
+```
+
+### Métodos
+
+`ctx.storage` tem três métodos de alarme:
+
+| Método | Assinatura | Retorna |
+| --- | --- | --- |
+| `setAlarm` | `setAlarm(time)` | Uma promise de `undefined` |
+| `getAlarm` | `getAlarm()` | Uma promise do horário do alarme, ou de `null` |
+| `deleteAlarm` | `deleteAlarm()` | Uma promise de `undefined` |
+
+### Set alarm
+
+`setAlarm(time)` define o alarme do objeto. `time` é um `Date` ou um timestamp Unix em milissegundos. Uma nova chamada substitui o horário anterior e volta a contagem de novas tentativas para 0.
+
+`Date.now()` avança em segundos inteiros em toda Function, como proteção contra ataques de temporização.
+
+Três casos mudam quando o alarme é executado:
+
+- Um horário no passado vence imediatamente.
+- Duas chamadas com o mesmo horário executam o alarme uma vez.
+- Dentro de uma transação, a Azion registra o alarme na confirmação.
+
+Um horário `NaN`, um `Date` inválido, um horário negativo ou um horário infinito faz `setAlarm()` lançar este erro, e o alarme continua como estava:
+
+```text
+TypeError: The alarm time must be a valid Date or a finite number of milliseconds since 1970-01-01, 0 or more
+```
+
+### Get alarm
+
+`getAlarm()` retorna o horário do alarme como um timestamp Unix em milissegundos, ou `null` quando nenhum alarme está definido. Ele nunca retorna `undefined`. Durante `alarm()`, ele retorna `null`, a menos que o handler tenha definido um novo alarme. Depois de uma execução que falha, ele retorna o horário da próxima execução.
+
+### Delete alarm
+
+`deleteAlarm()` remove o alarme. `deleteAll()` também o remove.
+
+### Novas tentativas
+
+Se `alarm()` lançar um erro, a Azion o executa de novo depois de 2, 4, 8, 16, 32 e 64 segundos. Um alarme que falha é executado no máximo sete vezes: a primeira execução e seis novas tentativas. Nas novas tentativas, `alarmInfo.retryCount` vai de 1 a 6. Depois da sétima execução que falha, a Azion descarta o alarme, e `getAlarm()` retorna `null`.
+
+Uma execução que a Azion interrompe no limite de tempo de CPU ou de memória da Function também conta como uma execução que falha.
+
+A Azion entrega um alarme pelo menos uma vez, então o handler pode ser executado duas vezes para um mesmo alarme. Escreva um handler que seja seguro executar de novo.
+
+Quando a classe não tem um método `alarm()`, `setAlarm()` ainda é bem-sucedido, e a Azion descarta o alarme como se o handler tivesse sido executado.
+
+---
+
+## SQL
+
+`ctx.storage.sql` executa instruções SQL em um banco de dados SQLite que pertence a um objeto. Cada objeto tem as próprias tabelas, e `ctx.storage.deleteAll()` as remove.
+
+Esta classe cria uma tabela no construtor, escreve linhas com placeholders `?` e agrupa várias escritas com `transactionSync()`:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+const SCHEMA = `CREATE TABLE IF NOT EXISTS stock (
+  sku TEXT PRIMARY KEY,
+  quantity INTEGER NOT NULL
+)`;
+const UPSERT = "INSERT OR REPLACE INTO stock (sku, quantity) VALUES (?, ?)";
+const LOW_STOCK = `SELECT sku, quantity FROM stock
+  WHERE quantity < ? ORDER BY quantity`;
+const TOTAL = "SELECT COALESCE(SUM(quantity), 0) AS total FROM stock";
+
+export class Inventory extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec(SCHEMA);
+  }
+
+  async setStock(sku, quantity) {
+    this.ctx.storage.sql.exec(UPSERT, sku, quantity);
+  }
+
+  async lowStock(threshold) {
+    return this.ctx.storage.sql.exec(LOW_STOCK, threshold).toArray();
+  }
+
+  async total() {
+    return this.ctx.storage.sql.exec(TOTAL).one().total;
+  }
+
+  async restock(entries) {
+    this.ctx.storage.transactionSync(() => {
+      for (const [sku, quantity] of entries) {
+        this.ctx.storage.sql.exec(UPSERT, sku, quantity);
+      }
+    });
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const inventory = env.INVENTORY.getByName("main");
+    await inventory.setStock("sku-1", 3);
+    return Response.json(await inventory.lowStock(5));
+  },
+};
+```
+
+### Membros
+
+`ctx.storage.sql` tem dois métodos e uma propriedade:
+
+| Membro | Assinatura | Retorna |
+| --- | --- | --- |
+| `exec` | `sql.exec(query, ...bindings)` | Um cursor sobre as linhas |
+| `prepare` | `sql.prepare(query)` | Uma função que executa `query` |
+| `databaseSize` | `sql.databaseSize` | O tamanho do banco de dados, em bytes |
+
+### Exec
+
+`sql.exec(query, ...bindings)` executa `query` de forma síncrona e retorna um cursor. Cada placeholder `?` na query recebe um valor de `bindings`, em ordem. Uma query pode conter várias instruções: elas são executadas em ordem, apenas a última recebe valores vinculados, e as linhas dela formam o cursor.
+
+Toda falha de `exec()` é um `Error` cuja mensagem começa com `SQL error: `:
+
+| Mensagem | Causa |
+| --- | --- |
+| `SQL error: Wrong number of parameter bindings for SQL query.` | O número de valores vinculados difere do número de placeholders, ou uma instrução antes da última tem um placeholder |
+| `SQL error: prepare SQL cursor: near "SELEC": syntax error` | A instrução tem um erro de sintaxe, aqui a palavra `SELEC` |
+| `SQL error: SQL code did not contain a statement` | A query não tem nenhuma instrução, ou um comentário vem depois do último `;` |
+| `SQL error: Too many open SQL cursors (limit 64 per cell)` | O objeto tem 64 cursores com linhas para ler. Leia cada cursor até o fim, por exemplo com `toArray()` |
+
+Uma instrução que Azion Runtime recusa falha com uma mensagem que contém `not authorized`, `authorization denied` ou `is prohibited`.
+
+### Tipos de valores vinculados
+
+Cada valor JavaScript em `bindings` se torna um valor SQLite:
+
+| Valor JavaScript | Valor SQLite |
+| --- | --- |
+| `null`, `undefined` | `NULL` |
+| `true`, `false` | `INTEGER` 1, 0 |
+| Um número inteiro | `INTEGER` |
+| Qualquer outro número | `REAL` |
+| Uma string | `TEXT` |
+| Um `ArrayBuffer` ou uma view, como `Uint8Array` | `BLOB` |
+| Qualquer outro objeto JavaScript | `NULL` |
+
+Um `bigint` não é aceito: ele lança `TypeError: Do not know how to serialize a BigInt`. Uma coluna `BLOB` é lida de volta como um `ArrayBuffer`.
+
+### Cursor
+
+Um cursor é o `SqlCursor` que `exec()` retorna. Ele produz cada linha como um objeto JavaScript indexado pelo nome da coluna, e um laço `for...of` o percorre.
+
+#### Membros
+
+Um cursor tem estes membros:
+
+| Membro | Retorna |
+| --- | --- |
+| `next()` | A próxima linha, no formato de um resultado de iterador. Quando duas colunas têm o mesmo nome, a linha mantém a última |
+| `toArray()` | As linhas restantes. Uma segunda chamada retorna `[]` |
+| `one()` | A única linha |
+| `raw()` | Um iterador de linhas como arrays, que mantêm cada coluna de mesmo nome. Ele compartilha a posição com `next()` |
+| `columnNames` | Os nomes das colunas |
+| `rowsRead` | O número de linhas de resultado que o cursor leu. O cursor lê uma linha à frente, e as linhas que a query percorreu mas não retornou não contam |
+| `rowsWritten` | O número de linhas que a query escreveu |
+
+`one()` lança um erro, a menos que a query tenha retornado exatamente uma linha. A mensagem é `Expected exactly one result from SQL query, but got no results`, ou o mesmo texto terminado em `but got multiple results`.
+
+Leia a listagem de uma instrução `EXPLAIN` com `toArray()` antes que o código execute outro SQL. Enquanto o cursor dela está aberto, uma instrução `DROP TABLE` lança `database table is locked`. Depois que outro SQL é executado, a próxima leitura do cursor lança `SQLITE_SCHEMA`.
+
+### Prepare
+
+`sql.prepare(query)` retorna uma função simples. Chame essa função com os valores vinculados, e ela executa `query` e retorna um cursor.
+
+### Database size
+
+`sql.databaseSize` é o tamanho do banco de dados em bytes. Por exemplo, ele indica `40960` depois que o objeto cria uma tabela.
+
+### Instruções recusadas
+
+Azion Runtime recusa as instruções e os nomes desta tabela. Uma instrução recusada lança um `Error` cuja mensagem começa com `SQL error: `. A maioria das mensagens contém `not authorized` ou `authorization denied`.
+
+| Recusado | Detalhe |
+| --- | --- |
+| `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` | Agrupe instruções com `ctx.storage.transactionSync()` |
+| `ATTACH`, `DETACH`, `VACUUM` | `VACUUM` falha com `authorization denied` |
+| `REINDEX` sem nome | Recusado quando a instrução não nomeia nenhum índice e nenhuma tabela |
+| Tabelas, índices, triggers e views temporários | Crie-os como estruturas comuns do banco de dados |
+| `load_extension`, `sqlite_version`, `sqlite_source_id` | A mensagem nomeia a função, como `not authorized to use function: load_extension` |
+| Tabelas virtuais que não sejam `fts5` e `fts5vocab` | A busca de texto completo com `fts5` funciona |
+| Nomes que começam com `_cf_`, `_azion_` ou `_litestream_` | Reservados em maiúsculas ou minúsculas. Para um nome `_cf_`, a mensagem contém `not authorized`. Uma coluna pode ter um nome assim, mas uma query que lê a coluna falha |
+| Nomes que começam com `sqlite_` | A mensagem é `object name reserved for internal use`, seguida do nome |
+| Um pragma fora da lista permitida | `PRAGMA journal_mode =` e `PRAGMA user_version =` são recusados |
+
+Os pragmas permitidos são `data_version`, `table_list`, `schema_version`, `case_sensitive_like`, `foreign_keys`, `defer_foreign_keys`, `ignore_check_constraints`, `legacy_alter_table`, `recursive_triggers`, `reverse_unordered_selects`, `table_info`, `table_xinfo`, `foreign_key_list`, `index_info`, `index_list`, `index_xinfo`, `foreign_key_check`, `quick_check` e `optimize`.
+
+Funções JSON como `json_extract` estão disponíveis. A função matemática `sqrt()` não está: ela falha com `no such function: sqrt`. O horário atual no SQL, como `'now'`, `CURRENT_TIMESTAMP` e `unixepoch()`, tem segundos inteiros, como `Date.now()`, e `unixepoch('subsec')` termina em `.000`. Os limites de tamanho de uma instrução estão listados em [Limites de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/limites/).
+
+---
+
+## Stub
+
+Um stub é o valor que envia chamadas a um único objeto. `namespace.get(id)` e `namespace.getByName(name)` retornam um, e nenhum dos dois chama o objeto. Uma função ou um `RpcTarget` em um valor de RPC também chega como um stub.
+
+### Membros
+
+Um stub tem duas propriedades, o método `fetch` e um método para cada chamada RPC:
+
+| Membro | Assinatura | O que é |
+| --- | --- | --- |
+| `id` | `id` | O ID do objeto |
+| `name` | `name` | O nome do objeto, ou `undefined` |
+| `fetch` | `fetch(input, init)` | Envia uma requisição HTTP ao objeto |
+| Qualquer outro nome | `method(...args)` | Chama o método RPC com esse nome |
+
+Uma propriedade que o próprio stub tem, como `toString`, retorna esse valor. Qualquer outra propriedade string é um método RPC, inclusive um nome que a classe não define. `stub.then` é `undefined`, então `await stub` devolve o próprio stub.
+
+### Fetch
+
+`stub.fetch(input, init)` cria `new Request(input, init)` e o envia ao método `fetch` do objeto. Ele resolve para um `Response` com o status, os headers e o corpo que o objeto retornou.
+
+Esta Function passa a requisição recebida para um objeto, que lê `request.metadata` e mantém a última cidade em um campo:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    const stub = env.LOCATION.getByName("A");
+    const response = await stub.fetch(request);
+    return new Response(await response.text());
+  },
+};
+
+export class Location extends DurableObject {
+  async fetch(request) {
+    const previous = this.location ?? "none";
+    this.location = request.metadata?.geoip_city ?? "unknown";
+    return new Response(
+      `Previous location ${previous}, new location ${this.location}`
+    );
+  }
+}
+```
+
+Estas regras se aplicam à requisição e à resposta:
+
+- **URL.** `input` é um `Request` ou uma URL absoluta. Uma URL relativa lança erro, por exemplo `TypeError: Invalid URL: '/echo?x=1'`.
+- **Metadados.** `request.metadata` chega ao objeto apenas quando quem chama passa um `Request` que o tem, como a requisição recebida. Ele contém campos como `geoip_city`, `remote_addr` e `request_id`.
+- **Cópias.** Uma cópia feita com `new Request(url, request)` perde os metadados, e o mesmo acontece com uma string de URL. Nos dois casos, `request.metadata` é `undefined` no objeto.
+- **Status.** O status volta sem alteração, inclusive `204`, `302` e `500`. A Azion não segue um `302`.
+- **Corpo.** Um corpo em streaming chega como um `ReadableStream`. Os status `101`, `103`, `204`, `205` e `304` não têm corpo.
+- **Signal.** Abortar o signal de quem chama aborta `request.signal` no objeto. Se o signal foi abortado antes da chamada, `stub.fetch()` rejeita com `signal.reason` e não envia nada.
+
+### Chamadas RPC
+
+`await stub.method(...args)` executa o método com esse nome no objeto e retorna o resultado dele. A classe precisa estender `DurableObject`. Os argumentos e o resultado são valores que atravessam RPC, conforme [Tipos que atravessam RPC](#tipos-que-atravessam-rpc).
+
+Esta Function chama `join()`, que retorna um `RpcTarget`, e então chama `greet()` no resultado antes de aguardá-lo:
+
+```javascript
+import { DurableObject, RpcTarget } from "azion:durable_objects";
+
+export class Session extends RpcTarget {
+  constructor(room, userName) {
+    super();
+    this.room = room;
+    this.userName = userName;
+  }
+
+  async greet() {
+    return this.room.greet(this.userName);
+  }
+}
+
+export class Room extends DurableObject {
+  async join(userName) {
+    return new Session(this, userName);
+  }
+
+  async greet(userName) {
+    return `Hello, ${userName}!`;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const stub = env.ROOMS.getByName("lobby");
+    const session = stub.join("world");
+    const greeting = await session.greet();
+    (await session)[Symbol.dispose]?.();
+    return new Response(greeting);
+  },
+};
+```
+
+Uma chamada em um resultado que o código não aguardou, como `session.greet()`, é válida. A Azion envia a segunda chamada depois que o primeiro resultado chega, então o encadeamento economiza um `await` no código, e não uma ida e volta.
+
+### Erros do objeto
+
+Um erro que um método lança chega a quem chama com o mesmo `name` e a mesma `message`, e com `error.remote` definido como `true`. Uma propriedade personalizada, como `code`, também atravessa.
+
+`error.remote` também é `true` em alguns erros que nenhum método lança, e não é definido em outros:
+
+| Erro em quem chama | `error.remote` |
+| --- | --- |
+| Um erro que um método lança | `true` |
+| O `TypeError` de um método ausente ou de um método `#private` | `true` |
+| O `TypeError` de uma classe que não estende `DurableObject` | `true` |
+| O `DataCloneError` de um `Response` com corpo em streaming que um método retorna | `true` |
+| O `DataCloneError` de um `Blob` ou de uma `URL` em um argumento | Não definido |
+| O `Error` com `code` definido como `DO_UNKNOWN_CLASS` | Não definido |
+| O `Error` de uma chamada em um stub liberado | Não definido |
+| A rejeição de `stub.fetch()` | Não definido |
+| A rejeição de uma chamada depois de `ctx.abort()` | Não definido |
+
+A linha de `stub.fetch()` vale para um método `fetch` que lança um erro e para uma classe sem método `fetch`.
+
+Depois de `ctx.abort()` no objeto, um stub que recebeu o abort rejeita toda chamada posterior com o mesmo motivo. Obtenha um novo stub do namespace.
+
+Um stack trace aparece em `error.message` apenas quando `stub.fetch()` rejeita. Um erro de uma chamada RPC não traz nenhum. Coloque a chamada em um bloco `try`, registre o erro no log em `catch` e retorne uma mensagem fixa ao cliente, nunca `error.message`.
+
+### Dup e dispose
+
+`dup()` e `[Symbol.dispose]()` existem apenas em um stub que volta de RPC. Esse stub é uma função, um `RpcTarget` ou um `RpcStub` retornado. `dup()` adiciona uma referência ao stub, e `[Symbol.dispose]()` libera o stub. Uma chamada em um stub liberado lança `Error: RPC stub used after being disposed.`
+
+Quatro regras decidem quando um stub é liberado:
+
+- Um stub passado em uma chamada se move. A Azion libera o stub de quem envia, a menos que quem envia tenha chamado `dup()` antes.
+- Um resultado que carrega stubs recebe um `[Symbol.dispose]()` que libera todos eles.
+- O objeto libera os stubs que recebeu como argumentos quando a chamada termina.
+- A Azion libera um stub retornado quando a requisição termina, se o código não o liberou.
+
+---
+
+## Tipos que atravessam RPC
+
+Um valor atravessa RPC quando a Azion consegue enviá-lo como argumento ou como resultado de um método RPC. Dados simples atravessam por valor, e funções e objetos `RpcTarget` atravessam por referência, como stubs.
+
+| Valor | Como atravessa |
+| --- | --- |
+| String, número, `bigint`, `null`, `undefined` e objetos JavaScript aninhados | Por valor |
+| `Date`, `Map`, `Set`, `RegExp`, typed arrays e valores com ciclos | Por valor |
+| Um `Error` retornado como valor | Por valor |
+| `Headers` | Por valor |
+| Um `Request` com corpo em buffer | Por valor: a URL, o método e o corpo chegam |
+| Um `Response` com corpo em buffer | Por valor: o status e o corpo chegam |
+| Uma função ou um `RpcTarget`, também dentro de objetos e arrays | Como um stub |
+| Um stub de `namespace.get()` | Como um stub para o mesmo objeto |
+| Um stub que voltou de RPC | Ele se move para o receptor |
+| `AbortSignal` | Como uma referência ativa |
+
+Estes valores não atravessam. Cada um lança um `DataCloneError`:
+
+| Valor | Mensagem |
+| --- | --- |
+| `Blob`, `File` | `Blob cannot cross Durable Object RPC yet.` |
+| Um `Request` ou `Response` com corpo em streaming | `A Response with a streaming body cannot cross Durable Object RPC yet.` |
+| Um `Response` com status `0` ou `101` | `A Response with status <n> cannot cross Durable Object RPC.` |
+| `URL` e as outras classes nativas | `Could not serialize object of type "URL".` |
+| Um `Proxy` que não é um objeto JavaScript simples nem um `RpcTarget` | `Proxy could not be serialized because it is not a valid RPC receiver type.` |
+
+Para um `Blob`, envie os bytes como um `Uint8Array` ou use `stub.fetch()`. Para um corpo em streaming, leia-o antes, por exemplo com `arrayBuffer()`. A mensagem para um `Request` diz `A Request with a streaming body`, e a mensagem para uma classe nativa nomeia a classe.
+
+---
+
+## Conexões WebSocket
+
+Um Durable Object aceita uma conexão WebSocket quando o seu método `fetch` retorna uma resposta `101` que carrega uma ponta de um `WebSocketPair`. A Function envia a requisição de upgrade com `stub.fetch(request)` e retorna a resposta `101` que recebe de volta. A requisição precisa ter os headers `Upgrade: websocket` e `Sec-WebSocket-Key`. Para saber como as conexões WebSocket de um objeto se comportam, consulte [Conexões WebSocket](/pt-br/documentacao/plataforma/durable-objects/conexoes-websocket/), e para a API de WebSocket fora de um objeto, [WebSocket](/pt-br/documentacao/devtools/runtime/api-reference/websocket/).
+
+Este objeto aceita cada socket como hibernável, mantém um ID para cada socket em um attachment e envia cada mensagem a todos os sockets:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected Upgrade: websocket", { status: 426 });
+    }
+    const stub = env.WEBSOCKET_HIBERNATION_SERVER.getByName("foo");
+    return stub.fetch(request);
+  },
+};
+
+export class WebSocketHibernationServer extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sessions = new Map();
+    this.ctx.getWebSockets().forEach((ws) => {
+      const attachment = ws.deserializeAttachment();
+      if (attachment) {
+        this.sessions.set(ws, { ...attachment });
+      }
+    });
+    const pair = new WebSocketRequestResponsePair("ping", "pong");
+    this.ctx.setWebSocketAutoResponse(pair);
+  }
+
+  async fetch(request) {
+    const webSocketPair = new WebSocketPair();
+    const [client, server] = Object.values(webSocketPair);
+    this.ctx.acceptWebSocket(server);
+
+    const id = crypto.randomUUID();
+    server.serializeAttachment({ id });
+    this.sessions.set(server, { id });
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, message) {
+    const session = this.sessions.get(ws);
+    this.sessions.forEach((_, connectedWs) => {
+      connectedWs.send(`${session.id} says ${message}`);
+    });
+  }
+
+  async webSocketClose(ws, code, reason, wasClean) {
+    this.sessions.delete(ws);
+  }
+
+  async webSocketError(ws, error) {
+    this.sessions.delete(ws);
+  }
+}
+```
+
+Um objeto aceita a ponta servidor de um par de uma de duas formas:
+
+| Chamada | Os eventos chegam por meio de | A instância |
+| --- | --- | --- |
+| `server.accept()` | `server.addEventListener()` | Permanece em memória enquanto o socket está aberto |
+| `ctx.acceptWebSocket(server, tags)` | Os handlers de WebSocket da classe | Pode ser descartada enquanto o socket continua aberto |
+
+### WebSocket pair
+
+`WebSocketPair` é um global. `new WebSocketPair()` retorna dois sockets conectados: a chave `0` é a ponta cliente e a chave `1` é a ponta servidor. `Object.values(pair)` dá `[client, server]`. Uma chamada sem `new` lança `TypeError: Failed to construct 'WebSocketPair': Please use the 'new' operator.`
+
+Nas duas pontas, `readyState` começa em `1`, `url` é `null`, e `protocol` e `extensions` são strings vazias.
+
+### Resposta com um WebSocket
+
+`new Response(null, { status: 101, webSocket: client })` é a resposta que entrega a ponta cliente a quem chama. `response.webSocket` retorna o socket, ou `null`. A Function precisa retornar essa resposta ao cliente.
+
+`webSocket` recebe uma ponta de um `WebSocketPair`, `null` ou `undefined`. Para qualquer outro valor, o construtor lança `TypeError: Incorrect type for the 'webSocket' field on 'ResponseInit': the provided value is not of type 'WebSocket'.`
+
+Quando a requisição original não é um upgrade de WebSocket, `stub.fetch()` ainda resolve com o status `101` e um corpo vazio, sem nenhum erro. Uma Function que passa esse `101` a um cliente que não pediu um WebSocket faz o cliente receber um `500` vazio. O log de runtime da Function então contém `WebSocket upgrade failed: request cannot be upgraded`. Verifique o header `Upgrade` na Function antes que ela chame `stub.fetch()` e responda `426` quando a requisição não for um upgrade.
+
+### Métodos do socket
+
+Um socket de um par tem estes membros:
+
+| Membro | Assinatura | O que faz |
+| --- | --- | --- |
+| `accept` | `accept()` | Aceita o socket com event listeners |
+| `send` | `send(data)` | Envia uma string, um `ArrayBuffer` ou uma view |
+| `close` | `close(code, reason)` | Fecha o socket |
+| `addEventListener` | `addEventListener(type, listener)` | Escuta `message`, `close` ou `error` |
+| `binaryType` | `binaryType` | Contém `"arraybuffer"`, o padrão, ou `"blob"` |
+| `serializeAttachment` | `serializeAttachment(value)` | Armazena um valor com o socket |
+| `deserializeAttachment` | `deserializeAttachment()` | Retorna o valor armazenado, ou `undefined` |
+
+`send()` funciona apenas em um socket aceito e aberto. Antes de `accept()` ou de `ctx.acceptWebSocket()`, ele lança `TypeError: You must call one of accept() or state.acceptWebSocket() on this WebSocket before sending messages.` Depois que o código chamou `close()` no socket, ou depois que um socket aceito com `accept()` foi fechado, ele lança `InvalidStateError: WebSocket is not open`. Em um socket hibernável que o cliente fechou, `send()` não lança erro.
+
+`accept()` lança `Error: only 32768 non-hibernatable websockets can be open on a single Durable Object instance` quando o objeto já tem 32.768 sockets aceitos com `accept()`.
+
+Uma mensagem binária chega ao objeto como um `ArrayBuffer`. Em um socket aceito com `accept()`, o fim da conexão dispara estes eventos:
+
+- **Nenhum frame de fechamento do cliente.** `close` dispara com o código `1006`, o motivo `WebSocket disconnected without sending Close frame.` e `wasClean` definido como `false`. Em seguida, `error` dispara com a mensagem `Network connection lost.`, a menos que o objeto tenha chamado `close()`.
+- **Texto ou um motivo de fechamento que não é UTF-8.** `error` dispara com a mensagem `WebSocket closed abnormally` e, em seguida, `close` dispara com o código `1007`.
+- **Um frame ou uma mensagem que a Azion recusa.** A Azion fecha o socket com `1002`, `1009` ou `1013`, e `error` dispara com o motivo de fechamento como mensagem. Nenhum evento `close` dispara.
+
+### Códigos de fechamento
+
+`close(code, reason)` fecha o socket com um código e um motivo. O código padrão é `1000`, e o motivo padrão é uma string vazia.
+
+`close()` aceita um código de `1000` a `4999`, exceto `1004`, `1005`, `1006` e `1015`, que lançam `InvalidAccessError`. Use apenas `1000` ou um código de `3000` a `4999`. O código decide o que a chamada faz:
+
+| Código | Resultado |
+| --- | --- |
+| `1000` e `3000` a `4999` | Aceito. O cliente recebe o mesmo código |
+| `1004`, `1005`, `1006`, `1015` | A chamada lança `InvalidAccessError` |
+| Um código fora de `1000` a `4999`, como `5000` | A chamada lança `InvalidAccessError` |
+| Qualquer outro código, como `2999` | Nenhum erro. O código é enviado, mas o cliente pode tratá-lo como inválido. Para `2999`, o cliente derruba a conexão e recebe `1006` |
+
+A mensagem do `InvalidAccessError` nomeia o código, como `Invalid WebSocket close code: 1005.`
+
+Um motivo contém no máximo 123 bytes em UTF-8. Um motivo mais longo lança `SyntaxError: WebSocket close reason must not exceed 123 bytes`.
+
+Quando o cliente fecha um socket hibernável com um handshake de fechamento, a Azion responde com o mesmo código e o mesmo motivo. Por isso, um handler `webSocketClose` não precisa de uma chamada `close()`. `close()` não verifica `readyState`, então uma chamada feita nesse handler não lança erro.
+
+Depois de `close()`, `readyState` é `2` até o cliente responder com o frame de fechamento dele, e depois `3`. Quando nenhuma resposta chega em 5 segundos, o objeto recebe um fechamento com o código `1006`.
+
+### Sockets hibernáveis
+
+`ctx.acceptWebSocket(ws, tags)` aceita a ponta servidor de um par como um socket hibernável. Um socket hibernável continua aberto enquanto a Azion descarta a instância do objeto. `tags` é um array opcional de rótulos, e a Azion converte cada um com `String()`. Um `fetch` posterior pode aceitar o mesmo socket de novo, o que muda as tags dele.
+
+Chame `acceptWebSocket()` dentro de `fetch` e retorne a ponta cliente na resposta `101` dessa chamada. A Azion descarta o socket quando a chamada termina em três casos:
+
+- Nenhuma resposta `101` retorna o socket.
+- O código aceita o socket dentro de um método RPC.
+- O código aceita o socket em `waitUntil`, depois que `fetch` retorna.
+
+Um objeto mantém no máximo 32.768 sockets hibernáveis. Acima desse número, `acceptWebSocket()` lança `Error: only 32768 websockets can be accepted on a single Durable Object instance`.
+
+`ctx.getWebSockets(tag)` retorna os sockets hibernáveis do objeto que têm essa tag. Sem tag, ou com `null`, ele retorna todos eles. Chame-o no construtor para reconstruir o estado de cada socket. Quando uma mensagem chega depois que a Azion descartou a instância, a Azion cria uma nova instância e executa o construtor primeiro.
+
+### Attachments
+
+`ws.serializeAttachment(value)` armazena um clone estruturado de `value` com o socket. `ws.deserializeAttachment()` o retorna, inclusive em uma nova instância do objeto. Ele retorna `undefined` quando o socket não tem attachment.
+
+Um attachment contém no máximo 16.384 bytes, contados depois da serialização. Um valor maior lança um `Error` cuja mensagem começa com `A WebSocket 'attachment' cannot be larger than 16384 bytes.`, e o socket mantém o attachment anterior dele. Um valor que contém uma classe nativa, como `URL`, lança `DataCloneError`.
+
+`deserializeAttachment()` retorna uma nova cópia do valor armazenado a cada chamada. Uma mudança no valor retornado não muda nada até o código chamar `serializeAttachment()` de novo.
+
+### Respostas automáticas
+
+`WebSocketRequestResponsePair` é um global que contém um texto de requisição e um texto de resposta. `new WebSocketRequestResponsePair("ping", "pong")` responde ao frame de texto `ping` com `pong`. Cada lado contém no máximo 2048 bytes em UTF-8.
+
+`ctx.setWebSocketAutoResponse(pair)` define um par para o objeto. A Azion então responde a um frame de texto que é exatamente igual ao texto de requisição, em um socket hibernável, sem uma chamada ao objeto. A resposta não cria uma instância. `null` ou `undefined` remove o par.
+
+#### Membros
+
+Dois membros de `ctx` leem a resposta automática:
+
+| Membro | Retorna |
+| --- | --- |
+| `ctx.getWebSocketAutoResponse()` | O par, com as propriedades `request` e `response`, ou `null` |
+| `ctx.getWebSocketAutoResponseTimestamp(ws)` | Um `Date` com o horário da última resposta automática em `ws`, ou `null` |
+
+`setWebSocketAutoResponse()` lança erro em dois casos:
+
+| Mensagem | Causa |
+| --- | --- |
+| `RangeError: Request cannot be larger than 2048 bytes. A request of size 2049 was provided.` | Um lado tem mais de 2048 bytes, aqui o texto de requisição com 2049 |
+| `TypeError: Failed to execute 'setWebSocketAutoResponse' on 'DurableObjectState': parameter 1 is not of type 'WebSocketRequestResponsePair'.` | O argumento não é um par, `null` nem `undefined` |
+
+Para o lado de resposta, a mensagem do `RangeError` diz `Response` e `response`.
+
+---
+
+## Tempo de vida da instância
+
+Uma instância é a instância JavaScript da classe que executa os eventos de um objeto enquanto o objeto está em memória. Após 60 segundos sem eventos, a Azion pode descartar a instância de um objeto.
+
+O próximo evento cria uma nova instância e executa o construtor de novo. Os campos em memória são perdidos. Os dados armazenados são mantidos.
+
+Por exemplo, uma classe conta as suas chamadas em um campo e no armazenamento. Duas chamadas com 19 segundos de intervalo chegam à mesma instância, e o campo indica 2. Uma chamada depois de um longo período ocioso chega a uma nova instância: o campo indica 1, e a contagem armazenada indica 3.
+
+Use os campos da instância como cache e mantenha os dados em `ctx.storage`. Carregue os campos no construtor, dentro de `ctx.blockConcurrencyWhile()`, e escreva cada mudança no armazenamento no método que a faz.
+
+Mais quatro fatos decorrem do tempo de vida de uma instância:
+
+- **Os sockets hibernáveis continuam abertos.** `ctx.getWebSockets()` os retorna na nova instância, e `ws.deserializeAttachment()` retorna cada attachment.
+- **Um socket aceito com `accept()` mantém a instância.** A instância permanece em memória enquanto esse socket está aberto.
+- **O código pode descartar a instância.** `ctx.abort()` faz isso de propósito, e um callback de `ctx.blockConcurrencyWhile()` que lança um erro também faz.
+- **Um stub que o objeto retornou deixa de funcionar.** Depois que a Azion descarta a instância, uma chamada nesse stub rejeita com uma mensagem que começa com `RPC stub is broken`. Chame o objeto de novo por meio do namespace.
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Limites de Durable Objects" href="/pt-br/documentacao/plataforma/durable-objects/limites/">Os limites de tamanho e de quantidade que os métodos desta página aplicam.</DocItem>
+  <DocItem title="Solucione problemas de Durable Objects" href="/pt-br/documentacao/plataforma/durable-objects/solucao-de-problemas/">Cada mensagem de erro que uma Function pode receber, com a causa e a correção.</DocItem>
+  <DocItem title="Chame um Durable Object com RPC ou fetch" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/chamar-um-durable-object-com-rpc-ou-fetch/">Os passos que colocam um stub para trabalhar dentro de uma Function.</DocItem>
+  <DocItem title="Execute um servidor WebSocket em um Durable Object" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/executar-um-servidor-websocket-em-um-durable-object/">Os passos que aceitam conexões WebSocket em um objeto.</DocItem>
+  <DocItem title="WebSocket" href="/pt-br/documentacao/devtools/runtime/api-reference/websocket/">A WebSocket API do Azion Runtime, para uma Function que aceita uma conexão fora de um Durable Object.</DocItem>
+</ItemList>
+</FrameBox>

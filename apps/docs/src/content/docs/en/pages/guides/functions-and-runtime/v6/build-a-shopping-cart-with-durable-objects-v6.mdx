@@ -1,0 +1,458 @@
+---
+title: Build a shopping cart with Durable Objects in Azion Console
+description: >-
+  Build a shopping cart in Azion Console: a Function keeps the cart of each
+  user in the SQL storage of its own Durable Object.
+meta_tags: 'durable objects, shopping cart, tutorial, azion console, sql storage, ctx.storage.sql, upsert, rpc, getByName, binding, variables, function, application, workload'
+namespace: docs_guides_build_a_shopping_cart_with_durable_objects_v6
+versions: [v6]
+counterpart:
+  v4: docs_guides_build_a_shopping_cart_with_durable_objects
+permalink: /documentation/guides/application-development/functions-and-runtime/build-a-shopping-cart-with-durable-objects/v6/
+---
+
+import DocCardGroup from '@aziontech/webkit/doc-card-group'
+import DocCard from '@aziontech/webkit/doc-card'
+import DocSteps from '@aziontech/webkit/doc-steps'
+import DocStep from '@aziontech/webkit/doc-step'
+
+In this tutorial, you will build a shopping cart that keeps the cart of each user in its own object of [Durable Objects](/en/documentation/platform/durable-objects/). You will write the code of a [Function](/en/documentation/platform/functions/v6/). In [Azion Console](https://console.azion.com/), you will create the binding of the cart class and the Function, and deploy the Function on an [Application](/en/documentation/platform/applications/v6/). Then you will call the cart with `curl`.
+
+Durable Objects is a Platform Resource that keeps data between the runs of a Function. Here, it keeps the items that each user adds to a cart.
+
+The finished cart answers three requests, and each request names its user with `?user=<name>`:
+
+- `GET /cart` returns the items of the cart and their total quantity.
+- `POST /cart/items` adds an item, or adds its quantity to the same item already in the cart.
+- `DELETE /cart/items/<sku>` removes an item.
+
+This tutorial uses the terms binding, namespace, stub, instance, and event. For their definitions, refer to [Glossary](/en/documentation/platform/durable-objects/glossary/).
+
+---
+
+## Prerequisites
+
+- An Azion account, with access to [Azion Console](https://console.azion.com/).
+- A text editor, to write the `cart.js` file.
+- The `curl` command-line tool, to call the cart. A command prints the response body only. To see the status code that a step names, add `--include` to the command.
+
+---
+
+## 1. Write the handler of the cart
+
+The handler of the Function sends each request to the cart of its user. It reads the `user` query parameter first, and then answers by the method and the path of the request:
+
+| Request | Answer |
+| --- | --- |
+| Any request without the `user` parameter | The status `400` and the body `Add ?user=<name> to the URL.` |
+| `GET /cart` | The items of the cart and their total, as JSON |
+| `POST /cart/items` with an item as JSON | The cart after the item is added, as JSON |
+| `POST /cart/items` without `sku`, `name`, or a `quantity` above 0 | The status `400` and the body `Send sku, name, and a quantity above 0.` |
+| `DELETE /cart/items/<sku>` | The cart after the item is removed, as JSON |
+| Any other method or path | The status `404` and the body `Not found` |
+
+`env.CARTS` is the namespace that the binding gives, and `getByName(user)` returns the stub of the object with that name. Every request for one user name reaches the same object, so each user has one cart. Another user name reaches another object, with a cart of its own. For more information, refer to [Address a Durable Object by name or ID](/en/documentation/guides/application-development/functions-and-runtime/address-a-durable-object-by-name-or-id/).
+
+The handler calls the `list()`, `add()`, and `remove()` methods of the `Cart` class on the stub. Each call is a remote procedure call (RPC): the method runs in the object, and `await` returns its result. For more information, refer to [Call a Durable Object with RPC or fetch](/en/documentation/guides/application-development/functions-and-runtime/call-a-durable-object-with-rpc-or-fetch/).
+
+Create a file named `cart.js` with the import of the `azion:durable_objects` module and the handler:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const user = url.searchParams.get("user");
+    if (!user) {
+      return new Response("Add ?user=<name> to the URL.", { status: 400 });
+    }
+
+    const cart = env.CARTS.getByName(user);
+
+    if (url.pathname === "/cart" && request.method === "GET") {
+      return Response.json(await cart.list());
+    }
+
+    if (url.pathname === "/cart/items" && request.method === "POST") {
+      const item = await request.json();
+      if (!item.sku || !item.name || !(item.quantity > 0)) {
+        return new Response("Send sku, name, and a quantity above 0.", { status: 400 });
+      }
+      return Response.json(await cart.add(item.sku, item.name, item.quantity));
+    }
+
+    if (url.pathname.startsWith("/cart/items/") && request.method === "DELETE") {
+      const sku = url.pathname.slice("/cart/items/".length);
+      return Response.json(await cart.remove(sku));
+    }
+
+    return new Response("Not found", { status: 404 });
+  },
+};
+```
+
+`cart.js` exports the handler of the Function. The handler reads `env.CARTS`, so the Function needs a binding with that key for a class named `Cart`.
+
+---
+
+## 2. Write the class of the cart
+
+`Cart` is the class of the object, and one object holds the cart of one user. The object keeps the items in a table of its [SQL storage](/en/documentation/platform/durable-objects/storage/#sql). Each object has its own tables, so the carts of two users never share a row.
+
+An event is one call into an object, such as an RPC call to one of its methods. After 60 seconds with no events, Azion can discard the instance of an object. The next event creates a new instance and runs the constructor again. Fields in memory are lost, and stored data is kept.
+
+Because of that, the class keeps the items in its SQL storage and none in its fields. The constructor creates the `items` table only when the table does not exist. A new instance then finds the items that an earlier instance stored. For more information, refer to [Storage](/en/documentation/platform/durable-objects/storage/#stored-data-and-the-instance).
+
+Add the class to `cart.js`, after the handler:
+
+```javascript
+export class Cart extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS items (sku TEXT PRIMARY KEY, name TEXT, quantity INTEGER)",
+    );
+  }
+
+  list() {
+    const items = this.ctx.storage.sql
+      .exec("SELECT sku, name, quantity FROM items ORDER BY sku")
+      .toArray();
+    const total = items.reduce((sum, item) => sum + item.quantity, 0);
+    return { items, total };
+  }
+
+  add(sku, name, quantity) {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO items (sku, name, quantity) VALUES (?, ?, ?) " +
+        "ON CONFLICT(sku) DO UPDATE SET quantity = quantity + excluded.quantity",
+      sku,
+      name,
+      quantity,
+    );
+    return this.list();
+  }
+
+  remove(sku) {
+    this.ctx.storage.sql.exec("DELETE FROM items WHERE sku = ?", sku);
+    return this.list();
+  }
+}
+```
+
+Each member of the class has one job:
+
+- `constructor(ctx, env)` creates the `items` table when the table does not exist. Each row holds the `sku`, the `name`, and the `quantity` of one item, and `sku` is the primary key.
+- `list()` reads the rows in the order of `sku` and returns them as `items`. It also returns the sum of their quantities as `total`.
+- `add(sku, name, quantity)` inserts a row for the item. If that `sku` is already in the cart, the `ON CONFLICT(sku)` clause updates the row instead. It adds the new quantity, `excluded.quantity`, to the stored quantity. Then the method returns the cart from `list()`.
+- `remove(sku)` deletes the row of that `sku` and returns the cart from `list()`.
+
+Each `?` placeholder takes one of the values that follow the query in `sql.exec()`, in order.
+
+`cart.js` is complete. It holds the import, the handler, and the `Cart` class.
+
+---
+
+## 3. Create the binding
+
+The binding of the cart is an [environment variable](/en/documentation/platform/functions/environment-variables/v6/) of the account with the key `CARTS` and the value `durable-object:Cart`. The value names the class that the Function exports, and the `durable-object:` prefix is case-sensitive.
+
+To create the binding in Azion Console:
+
+1. Access [Azion Console](https://console.azion.com/) and, in the account menu, select **Variables**.
+2. Select **+ Variable**.
+3. In **Variables**, enter `CARTS` as the **Key**. The field turns lowercase letters into uppercase as you type.
+4. Enter `durable-object:Cart` as the **Value**, and keep **Mark as secret** cleared.
+5. In **Scope**, keep **Global** on.
+6. Select **Save**.
+7. In the **Create 1 variable for the entire account?** dialog, select **Create**.
+
+Azion Console returns to **Variables** and shows the message **Variable created.** The list shows `CARTS` with the **Value** `durable-object:Cart`, the **Scope** _Global_, and the status **Ready**.
+
+The account has the binding. A Function that exports a class named `Cart` reads it as `env.CARTS`.
+
+A variable in the _Global_ scope covers the whole account, so `CARTS` can exist from an earlier run. If Azion Console reports that the key is already in use, the account already has the variable. Go to **Variables**, open `CARTS`, and check that its value is `durable-object:Cart`. Then go on to create the Function without creating the variable again.
+
+---
+
+## 4. Create the Function
+
+The Function holds the code of `cart.js`. Azion Console builds the code into a version of the Function, and an Application runs the latest **Ready** version of the Function.
+
+To create the Function in Azion Console:
+
+1. Access [Azion Console](https://console.azion.com/) > **Functions**.
+2. Select **+ Function**.
+3. In **Where it runs**, select **Continue without an Application**.
+4. In **Code**, replace the code in the editor with the content of `cart.js`.
+5. Select **Next**.
+6. In **Settings**, keep _Application_ in **Runs on**.
+7. Under **General**, enter `cart` as the **Name**.
+8. Select **Save and build**.
+
+Azion Console shows the **Build** step, with the message "Stay on this page. This can take a few minutes." When the build ends, Azion Console shows **Function created**, with the message "cart is ready. Select it in an Application or a Firewall function instance to use it."
+
+The version of `cart` must be **Ready** before the next stage. If the **Functions** list shows the version of `cart` as **Draft** after the wizard, build it from its version page:
+
+1. In **Functions**, select the version of `cart`.
+2. Select **Save and build**.
+
+Azion Console shows **Building version**. When the build ends, Azion Console opens the page of the Function, where the **Status** of the version is **Ready**.
+
+The Function `cart` has a ready version. Nothing runs it until an Application does.
+
+---
+
+## 5. Deploy the cart on an Application
+
+In Azion Console, one wizard creates the Application, runs the Function on it, and deploys it on a new [Workload](/en/documentation/platform/workloads/v6/). The Workload has the domain that receives the requests.
+
+The domain of the Workload comes from the name of the Application, and it must be free. If Azion Console reports that the domain is taken, enter another **Name**. The Workload and its domain then take that name in place of `cart-app`.
+
+To deploy the cart in Azion Console:
+
+1. Access [Azion Console](https://console.azion.com/) > **Applications**.
+2. Select **+ Application**.
+3. In **Where it runs**, select **Create a new Workload**.
+4. In **General**, enter `cart-app` as the **Name**.
+5. In **Workload domain**, keep the **Domain** that Azion Console fills from the name: `cart-app`.
+6. In **Deployment Settings**, keep the **Version policy** _Single_.
+7. In **Rules**, turn on **Function**.
+8. Under **WHEN**, keep _URI_, _Starts with_, and `/`.
+9. Under **THEN**, keep _Existing function_, and select _cart_ as the **Function**.
+10. Select **Save and deploy**.
+
+Azion Console shows the **Build** step, with the message "Stay on this page. This can take a few minutes."
+
+Six steps complete in turn: the Application, the rule, the build, the **Deployment Settings**, the **First release**, and the **Workload**.
+
+When every step ends, Azion Console shows **Application created**, with the message that `cart-app` is deployed to `workload-cart-app` on `cart-app.azion.run`. The wizard created these entities:
+
+- The Application `cart-app`, with a [Function Instance](/en/documentation/platform/applications/functions-instances/v6/) of `cart`. A rule of the Application runs that instance on every request whose URI starts with `/`.
+- The **Deployment Settings**, which set how new versions reach the Workload, and the **First release**, which deploys the Application.
+- The Workload `workload-cart-app`, with the domain `cart-app.azion.run`. The wizard has no field for the name of the Workload.
+
+Record the domain that **Application created** shows. The Application runs the cart on every request to that domain.
+
+---
+
+## 6. Try the cart
+
+The Workload answers on its domain, over HTTPS. The domain can take a few minutes to answer after **Save and deploy**. If the first request does not return the empty cart, wait and send it again.
+
+Send again only that first request. A `POST` request that you send again adds its quantity a second time. The later responses then differ from this page.
+
+`curl` prints each JSON body on one line, and this page formats it over several lines with the same values. To try the cart, replace `<your-workload-domain>` in each request with the domain that you recorded, such as `cart-app.azion.run`:
+
+<DocSteps>
+  <DocStep title="Read the cart of ana">
+
+  Send a `GET` request to `/cart` for the user `ana`:
+
+  ```bash
+  curl 'https://<your-workload-domain>/cart?user=ana'
+  ```
+
+  The object of `ana` holds no rows, so the cart is empty:
+
+  ```json
+  {
+    "items": [],
+    "total": 0
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Add two T-shirts">
+
+  Send a `POST` request to `/cart/items` with the item in the body:
+
+  ```bash
+  curl --request POST 'https://<your-workload-domain>/cart/items?user=ana' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "sku": "tshirt",
+    "name": "T-shirt",
+    "quantity": 2
+  }'
+  ```
+
+  The response carries the cart with its first row:
+
+  ```json
+  {
+    "items": [
+      {
+        "sku": "tshirt",
+        "name": "T-shirt",
+        "quantity": 2
+      }
+    ],
+    "total": 2
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Add a mug">
+
+  Send a second item:
+
+  ```bash
+  curl --request POST 'https://<your-workload-domain>/cart/items?user=ana' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "sku": "mug",
+    "name": "Mug",
+    "quantity": 1
+  }'
+  ```
+
+  The rows come in the order of `sku`, so `mug` comes before `tshirt`:
+
+  ```json
+  {
+    "items": [
+      {
+        "sku": "mug",
+        "name": "Mug",
+        "quantity": 1
+      },
+      {
+        "sku": "tshirt",
+        "name": "T-shirt",
+        "quantity": 2
+      }
+    ],
+    "total": 3
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Add one more T-shirt">
+
+  Send the `tshirt` item again, with a quantity of 1:
+
+  ```bash
+  curl --request POST 'https://<your-workload-domain>/cart/items?user=ana' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "sku": "tshirt",
+    "name": "T-shirt",
+    "quantity": 1
+  }'
+  ```
+
+  The table already holds `tshirt`, so `add()` adds 1 to its quantity. The quantity of `tshirt` is 3, and the total is 4:
+
+  ```json
+  {
+    "items": [
+      {
+        "sku": "mug",
+        "name": "Mug",
+        "quantity": 1
+      },
+      {
+        "sku": "tshirt",
+        "name": "T-shirt",
+        "quantity": 3
+      }
+    ],
+    "total": 4
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Read the cart of bo">
+
+  Send a `GET` request to `/cart` for the user `bo`:
+
+  ```bash
+  curl 'https://<your-workload-domain>/cart?user=bo'
+  ```
+
+  The name `bo` reaches another object, with its own storage, so the cart of `bo` is empty:
+
+  ```json
+  {
+    "items": [],
+    "total": 0
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Remove the mug">
+
+  Send a `DELETE` request to the path of the `mug` item:
+
+  ```bash
+  curl --request DELETE 'https://<your-workload-domain>/cart/items/mug?user=ana'
+  ```
+
+  The cart of `ana` keeps only `tshirt`:
+
+  ```json
+  {
+    "items": [
+      {
+        "sku": "tshirt",
+        "name": "T-shirt",
+        "quantity": 3
+      }
+    ],
+    "total": 3
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Send an item with a quantity of 0">
+
+  Send an item whose `quantity` is 0:
+
+  ```bash
+  curl --request POST 'https://<your-workload-domain>/cart/items?user=ana' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "sku": "pen",
+    "name": "Pen",
+    "quantity": 0
+  }'
+  ```
+
+  The handler answers with the status `400` and this body, and the cart does not change:
+
+  ```text
+  Send sku, name, and a quantity above 0.
+  ```
+
+  </DocStep>
+  <DocStep title="Send a request without a user">
+
+  Send a `GET` request to `/cart` without the `user` parameter:
+
+  ```bash
+  curl 'https://<your-workload-domain>/cart'
+  ```
+
+  The handler answers with the status `400` and this body:
+
+  ```text
+  Add ?user=<name> to the URL.
+  ```
+
+  </DocStep>
+</DocSteps>
+
+The cart runs. The requests of each user reach one object, which keeps the cart of that user in its SQL storage.
+
+---
+
+## Next steps
+
+<DocCardGroup cols={2}>
+  <DocCard title="Storage" href="/en/documentation/platform/durable-objects/storage/" label="Look up what the key-value and SQL APIs of an object accept, return, and refuse." />
+  <DocCard title="Call a Durable Object with RPC or fetch" href="/en/documentation/guides/application-development/functions-and-runtime/call-a-durable-object-with-rpc-or-fetch/" label="Call the methods of an object, as the handler calls add(), or send the object a request." />
+  <DocCard title="Durable Objects API" href="/en/documentation/devtools/runtime/api-reference/durable-objects/" label="Look up each class, method, and option that your code uses in Azion Runtime, with the SQL methods." />
+  <DocCard title="Durable Objects limits" href="/en/documentation/platform/durable-objects/limits/" label="Look up the limits on names, stored values, and SQL statements." />
+</DocCardGroup>
