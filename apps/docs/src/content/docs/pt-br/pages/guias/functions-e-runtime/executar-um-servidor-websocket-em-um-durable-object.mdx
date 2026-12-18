@@ -56,7 +56,7 @@ Para aceitar uma conexão com `accept()`:
 2. Retorne o resultado de `stub.fetch(request)`, que é a resposta `101` do objeto.
 3. No método `fetch` da classe, crie um par de sockets com `new WebSocketPair()`. `Object.values(pair)` fornece a ponta do cliente e a ponta do servidor, nessa ordem.
 4. Chame `server.accept()`.
-5. Adicione um listener com `server.addEventListener()` para cada evento que o objeto trata: `message`, `close` ou `error`. O exemplo trata `message` e `close`.
+5. Adicione um listener com `server.addEventListener()` para cada evento que o objeto trata: `message`, `close` ou `error`. O exemplo trata `message`, `close` e `error`.
 6. Retorne `new Response(null, { status: 101, webSocket: client })`.
 
 Chame `server.accept()` antes do primeiro `server.send()`. Caso contrário, `send()` lança este erro:
@@ -106,12 +106,24 @@ export class WebSocketServer extends DurableObject {
       server.close(1000, "Durable Object is closing WebSocket");
     });
 
+    server.addEventListener("error", () => {
+      this.sessions.delete(server);
+    });
+
     return new Response(null, { status: 101, webSocket: client });
   }
 }
 ```
 
 No listener `message`, `event.data` é uma string para uma mensagem de texto e um `ArrayBuffer` para uma mensagem binária.
+
+Os listeners `close` e `error` removem o socket de `this.sessions`. Em três fechamentos que a Azion inicia, o socket recebe um evento `error` e nenhum evento `close`:
+
+- `1002`: a Azion recusa um frame do cliente.
+- `1009`: uma mensagem do cliente é maior que 32 MiB.
+- `1013`: mensagens demais esperam na fila.
+
+Sem o listener `error`, o socket continua em `this.sessions` com `readyState` `3`. Na próxima mensagem, `session.send()` lança `InvalidStateError` nesse socket. O erro interrompe o loop `forEach`, então os clientes depois desse socket não recebem a mensagem.
 
 Faça o deploy da Function e, depois, conecte dois clientes WebSocket ao domínio que a serve. Cada conexão recebe a resposta `101`. Uma mensagem de texto de um cliente chega aos dois clientes como `<id> says <message>`. `<id>` é o ID que o objeto deu ao socket de quem enviou a mensagem. Uma requisição sem o header `Upgrade: websocket` recebe o status `426` e o corpo `Expected Upgrade: websocket`.
 
@@ -130,8 +142,8 @@ Para aceitar uma conexão com hibernação:
 5. Armazene o estado do socket com `server.serializeAttachment(value)`. Um attachment contém no máximo 16.384 bytes, contados depois da serialização.
 6. Retorne `new Response(null, { status: 101, webSocket: client })`.
 7. Adicione o método `webSocketMessage(ws, message)` à classe. `message` é uma string para uma mensagem de texto e um `ArrayBuffer` para uma mensagem binária.
-8. Adicione o método `webSocketClose(ws, code, reason, wasClean)` à classe.
-9. (Opcional) Adicione o método `webSocketError(ws, error)`. Com esse método, um fechamento que não é limpo chama apenas `webSocketError()`.
+8. Adicione o método `webSocketClose(ws, code, reason, wasClean)` à classe e remova nele o estado do socket. Um cliente que se desconecta sem um frame de fechamento chega a `webSocketClose()` com o código `1006`.
+9. Adicione o método `webSocketError(ws, error)`, com a mesma limpeza. A Azion o chama quando fecha o socket com `1002`, `1007`, `1009` ou `1013`. Sem ele, um fechamento com `1002`, `1009` ou `1013` não chama nenhum método, e o estado do socket permanece.
 10. No construtor, obtenha os sockets abertos com `this.ctx.getWebSockets()` e leia cada attachment com `ws.deserializeAttachment()`.
 11. (Opcional) No construtor, passe um `WebSocketRequestResponsePair` para `this.ctx.setWebSocketAutoResponse()`.
 
@@ -190,6 +202,10 @@ export class WebSocketHibernationServer extends DurableObject {
   async webSocketClose(ws, code, reason, wasClean) {
     this.sessions.delete(ws);
   }
+
+  async webSocketError(ws, error) {
+    this.sessions.delete(ws);
+  }
 }
 ```
 
@@ -219,7 +235,7 @@ O código e o motivo decidem se a chamada é bem-sucedida:
 - **Outros códigos.** Qualquer outro código que `close()` aceita, como `2999`, é enviado, mas o cliente pode tratá-lo como inválido. Para `2999`, o cliente derruba a conexão e recebe `1006`.
 - **Motivo.** Um motivo com mais de 123 bytes em UTF-8 lança `SyntaxError: WebSocket close reason must not exceed 123 bytes`.
 
-Quando o cliente fecha um socket hibernável com um handshake de fechamento, a Azion responde ao cliente com o mesmo código e o mesmo motivo. Não envie o código de volta a partir de `webSocketClose()`. Use `webSocketClose()` para remover o estado do socket, como faz o exemplo de hibernação.
+Quando o cliente fecha um socket hibernável com um handshake de fechamento, a Azion responde ao cliente com o mesmo código e o mesmo motivo. Não envie o código de volta a partir de `webSocketClose()`. Use `webSocketClose()` e `webSocketError()` para remover o estado do socket, como faz o exemplo de hibernação.
 
 Com `accept()`, uma chamada `close()` no listener `close` responde ao cliente com o código e o motivo dessa chamada. O cliente do primeiro exemplo desta página recebe `1000` e `Durable Object is closing WebSocket`.
 
