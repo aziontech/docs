@@ -3,7 +3,7 @@ title: Troubleshoot Durable Objects
 description: >-
   Fix the errors that the code of a Function gets from Durable Objects:
   bindings, RPC calls, storage, SQL, alarms, and WebSocket connections.
-meta_tags: 'durable objects, troubleshooting, DO_UNKNOWN_CLASS, azion:durable_objects, rpc stub, datacloneerror, sql error, alarm, websocket close code, rpc error'
+meta_tags: 'durable objects, troubleshooting, DO_UNKNOWN_CLASS, DO_UNAVAILABLE, azion:durable_objects, rpc stub, datacloneerror, sql error, alarm, websocket close code, rpc error'
 namespace: documentation_products_durable_objects_troubleshooting
 permalink: /documentation/platform/durable-objects/troubleshooting/
 ---
@@ -84,6 +84,36 @@ The account uses API v6.
 - **Send the request to API v6**: send the same body in a `POST` request to `https://api.azion.com/v6/variables`.
 
 The request then answers `201` with the variable.
+
+### A namespace method throws DO_UNAVAILABLE
+
+A namespace method, such as `env.<KEY>.getByName()`, throws an `Error` with `code` set to `DO_UNAVAILABLE`. The Function is deployed through API v6. The read of `env.<KEY>` does not throw. The message has the form `DO_UNAVAILABLE: <reason>`, with one of these reasons:
+
+| Reason | Cause |
+| --- | --- |
+| `the function binds no Durable Object namespace` | No variable that the request reads has a value that starts with `durable-object:` |
+| `the variables or the deployment document are not loaded yet` | Azion has not loaded the variables or the Deployment of the request yet |
+| `the function's variables are unreadable` | Azion could not read the variables of the account |
+| `the deployment document is missing` | Azion could not find the Deployment of the request |
+| `the deployment document is unreadable` | Azion could not read the Deployment of the request |
+| `the deployment document does not parse` | Azion could not read the settings of the Deployment of the request |
+
+Azion could not resolve the objects of the request. The request still runs, and only the namespace methods throw.
+
+- **Check the variable and its scope**: for `the function binds no Durable Object namespace`, create the variable of the binding in a scope that the Function reads, such as the global scope. For the scopes, refer to [Durable Objects quickstart](/en/documentation/platform/durable-objects/quickstart/v6/#scope-of-a-binding).
+- **Send the request again later**: for the other reasons, wait and send the request again.
+
+The namespace method then returns an ID or a stub.
+
+### The binding is undefined in env
+
+In a Function deployed through API v6, `env.<KEY>` is `undefined` after the variable of the binding was created. A namespace method call on it, such as `env.<KEY>.getByName()`, throws a `TypeError`.
+
+The variable has not reached the Function yet. A new variable reaches the Function after it propagates, with no new deploy. For a short time after that, a namespace method can throw an `Error` with `code` set to `DO_UNAVAILABLE`.
+
+- **Wait and send the request again**: a request that fails for either reason reaches no object, so sending it again changes no stored data.
+
+`typeof env.<KEY>` is then `object`, and the namespace methods return IDs and stubs.
 
 ### The workload domain answers 404 with There's nothing here yet
 
@@ -193,7 +223,7 @@ The `fetch` method of the object then receives the request.
 
 ### stub.fetch rejects with inst.fetch is not a function
 
-`stub.fetch()` rejects with an `Error` whose message starts with `TypeError: inst.fetch is not a function`. The message also carries a stack trace.
+`stub.fetch()` rejects with an `Error` whose message starts with `TypeError: inst.fetch is not a function`. The message also carries a stack trace. Depending on where Azion runs the object, `stub.fetch()` can instead resolve with status `502` and the body `durable object owner unreachable`.
 
 The class of the object has no `fetch` method. `stub.fetch()` sends its request to that method.
 
@@ -201,6 +231,26 @@ The class of the object has no `fetch` method. `stub.fetch()` sends its request 
 - **Call a method with RPC**: when the class extends `DurableObject`, call one of its other methods as `stub.method()`.
 
 `stub.fetch()` then resolves to the `Response` that the `fetch` method returns.
+
+### Calls to an object fail with RuntimeFailed
+
+In a Function deployed through API v6, every call to the objects of the Function fails. The error message has the form `route <scope>: RuntimeFailed`, with a scope in place of `<scope>`. The failures start after a Release was activated.
+
+The Deployment is `single_version`, and its active Release does not contain the Function. Azion stops the objects of the Function and does not start them while such a Release is active. The stored data of the objects stays.
+
+- **Activate a Release that contains the Function**: create a Release whose resources include a version of the Function, and activate it.
+
+The objects then start again with their stored data, and the calls return their results. For the Releases of a Function that uses Durable Objects, refer to [Durable Objects quickstart](/en/documentation/platform/durable-objects/quickstart/v6/#code-that-an-object-runs).
+
+### Calls to an object fail with no DO class
+
+In a Function deployed through API v6, a call to an object fails with an error whose message holds `no DO class`.
+
+The Function version that the object runs does not export the class of the object. In a Function deployed through API v6, an object runs the Function version of the Release that its Deployment picks. That version can differ from the version of the caller.
+
+- **Export the class from every Function version**: keep the class, under the name in the variable, in the Function version of each Release of the Deployment.
+
+The call then reaches the object and returns its result.
 
 ---
 
@@ -212,7 +262,7 @@ These symptoms appear in the code of a Durable Object. They come from `ctx.stora
 
 `ctx.storage.put()` throws `Error: storage.put: string or blob too big`.
 
-One stored value holds at most 2,200,000 bytes, and the value in the call is larger.
+One stored value holds at most 2,200,000 bytes, and the value in the call is larger. A key has no limit of its own, but it counts toward the same size. The error also comes from a key, or a key and an encoded value, near or over 2,200,000 bytes. After the error, the key keeps its earlier value.
 
 - **Split the data across keys**: store each part of the data under its own key, so each value stays inside the limit.
 
@@ -228,17 +278,20 @@ Each `put()` then resolves. For the limits on storage, refer to [Durable Objects
 | `SQL error: step SQL cursor: authorization denied` | A `VACUUM` statement |
 | `SQL error: prepare SQL cursor: not authorized to use function: load_extension` | A refused function, here `load_extension` |
 | `SQL error: prepare SQL cursor: object name reserved for internal use: sqlite_test` | A name that starts with `sqlite_`, here `sqlite_test` |
-| `SQL error: Wrong number of parameter bindings for SQL query.` | A number of bound values that differs from the number of placeholders |
+| `SQL error: Wrong number of parameter bindings for SQL query.` | A number of bound values that differs from the number of placeholders, or a placeholder in a statement before the last one |
+| `SQL error: SQL code did not contain a statement` | A query with no statement, or with a comment after the last `;` |
+| `SQL error: Too many open SQL cursors (limit 64 per cell)` | 64 cursors of the object that still have rows left to read |
 | `SQL error: prepare SQL cursor: too many columns on c101` | A table with more than 100 columns, here `c101` |
 | `SQL error: prepare SQL cursor: string or blob too big` | A statement longer than 100,000 bytes |
 | `SQL error: bind sync KV cursor: string or blob too big` | A bound value larger than 2,200,000 bytes |
 | `SQL error: prepare SQL cursor: Expression tree is too large (maximum depth 100)` | An expression deeper than 100 levels, such as one with 101 placeholders |
 
-Azion Runtime refuses some statements, functions, and names, and it bounds the size of a statement.
+Azion Runtime refuses some statements, functions, and names, and it bounds the size of a statement. The message of a refused statement holds `not authorized`, `authorization denied`, or `is prohibited`.
 
-- **Group statements with `ctx.storage.transactionSync()`**: use it in place of `BEGIN`, `COMMIT`, and `SAVEPOINT`.
+- **Group statements with `ctx.storage.transactionSync()`**: use it in place of `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, and `RELEASE`.
 - **Create regular tables**: create a regular table, index, trigger, or view in place of a temporary one.
-- **Pass one bound value for each placeholder**: each `?` in the query takes one value, in order.
+- **Pass one bound value for each placeholder**: each `?` in the query takes one value, in order. Only the last statement of a query takes bound values.
+- **Read each cursor to its end**: read the rows of each cursor, for example with `toArray()`, so that fewer than 64 cursors stay open.
 - **Stay inside the bounds**: a statement holds at most 100,000 bytes, a table 100 columns, and a bound value 2,200,000 bytes.
 - **Flatten a deep expression**: split a long chain of placeholders or operators across several statements.
 - **Rename the object**: do not start a name with `sqlite_`, `_cf_`, `_azion_`, or `_litestream_`. A `_cf_` name fails with `not authorized`.
@@ -362,6 +415,8 @@ A client that sends a request with no `Upgrade: websocket` header gets status `5
 
 The Function passed the request to `stub.fetch()` with no check. For a request that is not a WebSocket upgrade, `stub.fetch()` still returns a `101`, with no error. A Function that passes that `101` to a client that did not ask for a WebSocket makes the client get an empty `500`.
 
+For such a request, the runtime log of the Function holds `WebSocket upgrade failed: request cannot be upgraded`, which confirms the cause.
+
 - **Check the `Upgrade` header first**: in the Function, before the `stub.fetch()` call, answer `426` when the request does not carry `Upgrade: websocket`.
 
 The client then gets `426`, and a WebSocket client still gets the `101` response. For a complete Function with this check, refer to [Run a WebSocket server in a Durable Object](/en/documentation/guides/application-development/functions-and-runtime/run-a-websocket-server-in-a-durable-object/).
@@ -415,7 +470,7 @@ Azion then answers a text frame that matches the request with the response.
 
 `ws.serializeAttachment()` throws an `Error`, such as `A WebSocket 'attachment' cannot be larger than 16384 bytes.'attachment' was 20014 bytes.`
 
-An attachment holds at most 16,384 bytes, counted after serialization, and the value in the call is larger.
+An attachment holds at most 16,384 bytes, counted after serialization, and the value in the call is larger. After the error, the socket keeps its earlier attachment.
 
 - **Attach a small value**: keep a value such as an ID in the attachment, and store the larger data in `ctx.storage` under that ID.
 
@@ -440,7 +495,7 @@ A call to an object fails, and the result holds one of these messages:
 | `body was cut` | Part of an error message |
 | `too many open streams` | A `TypeError` in the sender, and the body of a `503` on the reply |
 
-Azion could not deliver the call to the object, or could not confirm that the object ran it. The object can therefore hold the effect of a call that failed in the caller.
+Azion could not deliver the call to the object, or could not confirm that the object ran it. The object can therefore hold the effect of a call that failed in the caller. `stub.fetch()` also resolves with a `502` and `durable object owner unreachable` when the `fetch` method of the object throws or is missing.
 
 - **Check the status of `stub.fetch()`**: `stub.fetch()` resolves with the status `502` or `503` and does not reject, so a `try` block does not catch it.
 - **Catch the error of an RPC call**: an RPC call rejects with an `Error`. Match its message against the texts in the table.

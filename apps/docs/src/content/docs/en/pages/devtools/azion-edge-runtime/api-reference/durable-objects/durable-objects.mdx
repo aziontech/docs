@@ -96,7 +96,7 @@ durable-object:MyDurableObject names no Durable Object class of this function
 
 ## Namespace
 
-A namespace is the value that a binding gives in `env`. It creates the IDs and the stubs of one class. A name gives the same object on every call, and a unique ID is random.
+A namespace is the value that a binding gives in `env`. It creates the IDs and the stubs of one class. A name gives the same object on every call, and a unique ID is random. In a Function deployed through API v6, the objects of a name also belong to a Deployment, as [Ship new code and keep the data](/en/documentation/platform/durable-objects/quickstart/v6/#ship-new-code-and-keep-the-data) describes.
 
 This Function creates an object with a unique ID on `POST /rooms`, and reaches an object by name or by ID on `/rooms/<name-or-id>`:
 
@@ -238,9 +238,9 @@ Four details of the request and the response hold for every call:
 - **Body.** A `GET` or `HEAD` request, or a request with an empty body, has a `null` body. For a `HEAD` request, the caller gets an empty body.
 - **Signal.** `request.signal` aborts with `Error("The client has disconnected")` when the caller disconnects.
 - **Metadata.** `request.metadata` is a read-only property with the Azion metadata of the caller's request. It is `undefined` when that request has none.
-- **Errors.** If `fetch` throws, `stub.fetch()` rejects in the caller with an `Error`. Its message carries the original message and a stack trace.
+- **Errors.** If `fetch` throws, `stub.fetch()` either rejects in the caller with an `Error`, or resolves with status `502` and the body `durable object owner unreachable`. The message of the `Error` carries the original message and a stack trace. Which one the caller gets depends on where Azion runs the object, so check `response.status` as well as `catch`.
 
-When the class has no `fetch` method, `stub.fetch()` rejects with an `Error` whose message starts with `TypeError: inst.fetch is not a function`.
+When the class has no `fetch` method, `stub.fetch()` fails in the same two ways. The message of the `Error` starts with `TypeError: inst.fetch is not a function`.
 
 ### Alarm
 
@@ -279,6 +279,8 @@ On a first run, `scheduledTime` is the time that the object passed to `setAlarm(
 | `webSocketError` | `ws`, and an `Error` with the message `WebSocket closed abnormally` |
 
 `wasClean` is `true` when the close handshake finished. For example, when a client closes with code `4001` and the reason `bob leaves`, Azion calls `webSocketClose(ws, 4001, "bob leaves", true)`. When the client disconnects with no close frame and the class has `webSocketError`, Azion calls only `webSocketError`. Without that method, `webSocketClose` receives the code `1006` and `wasClean` set to `false`.
+
+An error that a handler throws goes to the log of the Function, and the socket stays open. The log line is `Durable Object webSocketMessage: <error>`, with the name of the handler that threw. A `webSocketClose` handler that runs longer than 5 seconds ends the connection with no close frame.
 
 ### RPC methods
 
@@ -355,13 +357,13 @@ A method that reads a stored value and then writes it, with no outbound `fetch()
 
 ### Wait until
 
-`ctx.waitUntil(promise)` adds a promise to the current event. It does not delay the response of the handler, and the event ends after the promise settles.
+`ctx.waitUntil(promise)` adds a promise to the current event. It does not delay the response of the handler, and the event ends after the promise settles. With no open event, such as in a timer that runs after the event ended, the call has no effect. It throws no error and does not wait for the promise.
 
 ### Abort
 
 `ctx.abort(reason)` discards the instance on purpose. The running events of the object reject with an `Error`. Its message starts with the reason, which is the message of an `Error` or `String(reason)` for any other value. The caller gets the rejection even when the handler catches the error that `abort()` throws.
 
-The next call to the object reaches a new instance, and the stored data is intact. A handler that outlives the abort and writes to storage gets `Error: Durable Object storage is closed: the object was reset`.
+The next call to the object reaches a new instance, and the stored data is intact. A handler that outlives the abort and reads or writes storage gets `Error: Durable Object storage is closed: the object was reset`, also through `ctx.storage.sql` and `ctx.storage.kv`. When Azion stops the object, the message ends with `the object was stopped` instead.
 
 ---
 
@@ -485,9 +487,18 @@ An array is not a list of entries. Azion treats it as a JavaScript object with t
 | `limit` | number | Sets the most keys to return. The method has no cap |
 | `reverse` | boolean | Returns the keys in descending order. With `limit`, it returns the last keys |
 
+`list()` throws an `Error` when an option has the wrong type:
+
+| Message | Cause |
+| --- | --- |
+| `storage.list: options.limit must be a whole number` | `limit` is a string, a fraction, or a negative number |
+| `storage.list: options.reverse must be a boolean` | `reverse` is not a boolean |
+| `storage.list: options.<name> must be a string` | `start`, `end`, `startAfter`, or `prefix` is not a string, with its name in place of `<name>` |
+| `storage.list: options must be an object` | `options` is a primitive, such as a string |
+
 ### Delete all
 
-`deleteAll()` deletes every key, the alarm, and every SQL table of the object.
+`deleteAll()` deletes every key, the alarm, and every SQL table and view of the object. Inside `transaction()` or `transactionSync()`, it throws `Error: deleteAll: cannot start a transaction within a transaction`.
 
 ### Sync
 
@@ -518,7 +529,7 @@ A `rollback()` call outside a transaction throws `TypeError: rollback() must be 
 | `delete` | `kv.delete(key)` | `true` when the key existed |
 | `list` | `kv.list(options)` | An iterator of `[key, value]` pairs |
 
-`kv.list()` takes the options of `list()`. Only one `kv.list()` iterator can exist at a time. A read from an iterator after a second `kv.list()` call throws this error:
+`kv.list()` takes the options of `list()`, and it throws the same errors with the prefix `storage.kv.list:` in place of `storage.list:`. Only one `kv.list()` iterator can exist at a time. A read from an iterator after a second `kv.list()` call throws this error:
 
 ```text
 kv.list() iterator was invalidated because a new call to kv.list() was started. Only one kv.list() iterator can exist at a time.
@@ -594,7 +605,7 @@ Four cases change when the alarm runs:
 
 ### Get alarm
 
-`getAlarm()` returns the alarm time as a Unix timestamp in milliseconds, or `null` when no alarm is set. It never returns `undefined`. During `alarm()`, it returns `null` unless the handler set a new alarm.
+`getAlarm()` returns the alarm time as a Unix timestamp in milliseconds, or `null` when no alarm is set. It never returns `undefined`. During `alarm()`, it returns `null` unless the handler set a new alarm. After a failed run, it returns the time of the next run.
 
 ### Delete alarm
 
@@ -603,6 +614,8 @@ Four cases change when the alarm runs:
 ### Retries
 
 If `alarm()` throws, Azion runs it again after 2, 4, 8, 16, 32, and 64 seconds. A failing alarm runs at most seven times: the first run and six retries. On the retries, `alarmInfo.retryCount` goes from 1 to 6. After the seventh failed run, Azion drops the alarm, and `getAlarm()` returns `null`.
+
+A run that Azion stops at the CPU time or memory limit of the Function counts as a failed run too.
 
 Azion delivers an alarm at least once, so the handler can run twice for one alarm. Write a handler that is safe to run again.
 
@@ -682,9 +695,12 @@ Every failure of `exec()` is an `Error` whose message starts with `SQL error: `:
 
 | Message | Cause |
 | --- | --- |
-| `SQL error: Wrong number of parameter bindings for SQL query.` | The number of bindings differs from the number of placeholders |
+| `SQL error: Wrong number of parameter bindings for SQL query.` | The number of bindings differs from the number of placeholders, or a statement before the last one has a placeholder |
 | `SQL error: prepare SQL cursor: near "SELEC": syntax error` | The statement has a syntax error, here the word `SELEC` |
-| `SQL error: SQL code did not contain a statement` | The query is empty |
+| `SQL error: SQL code did not contain a statement` | The query has no statement, or a comment follows the last `;` |
+| `SQL error: Too many open SQL cursors (limit 64 per cell)` | The object has 64 cursors with rows left to read. Read each cursor to its end, for example with `toArray()` |
+
+A statement that Azion Runtime refuses fails with a message that holds `not authorized`, `authorization denied`, or `is prohibited`.
 
 ### Binding types
 
@@ -712,15 +728,17 @@ A cursor has these members:
 
 | Member | Returns |
 | --- | --- |
-| `next()` | The next row, in the shape of an iterator result |
+| `next()` | The next row, in the shape of an iterator result. When two columns have the same name, the row keeps the last one |
 | `toArray()` | The remaining rows. A second call returns `[]` |
 | `one()` | The only row |
-| `raw()` | An iterator of rows as arrays. It shares its position with `next()` |
+| `raw()` | An iterator of rows as arrays, which keep each column of the same name. It shares its position with `next()` |
 | `columnNames` | The column names |
-| `rowsRead` | The number of rows that the query read |
+| `rowsRead` | The number of result rows that the cursor has read. The cursor reads one row ahead, and rows that the query scanned but did not return do not count |
 | `rowsWritten` | The number of rows that the query wrote |
 
 `one()` throws unless the query returned exactly one row. The message is `Expected exactly one result from SQL query, but got no results`, or the same text ending in `but got multiple results`.
+
+Read the listing of an `EXPLAIN` statement with `toArray()` before the code runs other SQL. While its cursor is open, a `DROP TABLE` statement throws `database table is locked`. After other SQL runs, the next read of the cursor throws `SQLITE_SCHEMA`.
 
 ### Prepare
 
@@ -736,18 +754,19 @@ Azion Runtime refuses the statements and names in this table. A refused statemen
 
 | Refused | Detail |
 | --- | --- |
-| `BEGIN`, `COMMIT`, `SAVEPOINT` | Group statements with `ctx.storage.transactionSync()` |
+| `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` | Group statements with `ctx.storage.transactionSync()` |
 | `ATTACH`, `DETACH`, `VACUUM` | `VACUUM` fails with `authorization denied` |
+| `REINDEX` with no name | Refused when the statement names no index and no table |
 | Temporary tables, indexes, triggers, and views | Create them as regular objects of the database |
 | `load_extension`, `sqlite_version`, `sqlite_source_id` | The message names the function, such as `not authorized to use function: load_extension` |
 | Virtual tables other than `fts5` and `fts5vocab` | Full-text search with `fts5` works |
-| Names that start with `_cf_`, `_azion_`, or `_litestream_` | Reserved. `_cf_` and `_azion_` are reserved in any case. For a `_cf_` name, the message holds `not authorized` |
+| Names that start with `_cf_`, `_azion_`, or `_litestream_` | Reserved in any case. For a `_cf_` name, the message holds `not authorized`. A column can have such a name, but a query that reads the column fails |
 | Names that start with `sqlite_` | The message is `object name reserved for internal use`, followed by the name |
 | A pragma outside the allowed list | `PRAGMA journal_mode =` and `PRAGMA user_version =` are refused |
 
 The allowed pragmas are `data_version`, `table_list`, `schema_version`, `case_sensitive_like`, `foreign_keys`, `defer_foreign_keys`, `ignore_check_constraints`, `legacy_alter_table`, `recursive_triggers`, `reverse_unordered_selects`, `table_info`, `table_xinfo`, `foreign_key_list`, `index_info`, `index_list`, `index_xinfo`, `foreign_key_check`, `quick_check`, and `optimize`.
 
-JSON functions such as `json_extract` are available. The math function `sqrt()` is not: it fails with `no such function: sqrt`. The size bounds of a statement are listed in [Durable Objects limits](/en/documentation/platform/durable-objects/limits/).
+JSON functions such as `json_extract` are available. The math function `sqrt()` is not: it fails with `no such function: sqrt`. The current time in SQL, such as `'now'`, `CURRENT_TIMESTAMP`, and `unixepoch()`, has whole seconds, as `Date.now()` has, and `unixepoch('subsec')` ends in `.000`. The size bounds of a statement are listed in [Durable Objects limits](/en/documentation/platform/durable-objects/limits/).
 
 ---
 
@@ -996,7 +1015,9 @@ On both ends, `readyState` starts at `1`, `url` is `null`, and `protocol` and `e
 
 `new Response(null, { status: 101, webSocket: client })` is the response that hands the client end to the caller. `response.webSocket` returns the socket, or `null`. The Function must return this response to the client.
 
-When the original request is not a WebSocket upgrade, `stub.fetch()` still resolves with status `101` and an empty body, and no error. A Function that passes that `101` to a client that did not ask for a WebSocket makes the client get an empty `500`. Check the `Upgrade` header in the Function before it calls `stub.fetch()`, and answer `426` when the request is not an upgrade.
+`webSocket` takes an end of a `WebSocketPair`, `null`, or `undefined`. For any other value, the constructor throws `TypeError: Incorrect type for the 'webSocket' field on 'ResponseInit': the provided value is not of type 'WebSocket'.`
+
+When the original request is not a WebSocket upgrade, `stub.fetch()` still resolves with status `101` and an empty body, and no error. A Function that passes that `101` to a client that did not ask for a WebSocket makes the client get an empty `500`. The runtime log of the Function then holds `WebSocket upgrade failed: request cannot be upgraded`. Check the `Upgrade` header in the Function before it calls `stub.fetch()`, and answer `426` when the request is not an upgrade.
 
 ### Socket methods
 
@@ -1012,9 +1033,15 @@ A socket of a pair has these members:
 | `serializeAttachment` | `serializeAttachment(value)` | Stores a value with the socket |
 | `deserializeAttachment` | `deserializeAttachment()` | Returns the stored value, or `undefined` |
 
-`send()` works only on an accepted, open socket. Before `accept()` or `ctx.acceptWebSocket()`, it throws `TypeError: You must call one of accept() or state.acceptWebSocket() on this WebSocket before sending messages.` On a closed socket, it throws `InvalidStateError: WebSocket is not open`.
+`send()` works only on an accepted, open socket. Before `accept()` or `ctx.acceptWebSocket()`, it throws `TypeError: You must call one of accept() or state.acceptWebSocket() on this WebSocket before sending messages.` After the code called `close()` on the socket, or after a socket accepted with `accept()` closed, it throws `InvalidStateError: WebSocket is not open`. On a hibernatable socket that the client closed, `send()` does not throw.
 
-A binary message reaches the object as an `ArrayBuffer`. On a socket accepted with `accept()`, a close with no close handshake fires `error` with the message `WebSocket closed abnormally`, and then `close`.
+`accept()` throws `Error: only 32768 non-hibernatable websockets can be open on a single Durable Object instance` when the object already holds 32,768 sockets accepted with `accept()`.
+
+A binary message reaches the object as an `ArrayBuffer`. On a socket accepted with `accept()`, the end of the connection fires these events:
+
+- **No close frame from the client.** `close` fires with the code `1006`, the reason `WebSocket disconnected without sending Close frame.`, and `wasClean` set to `false`. Then `error` fires with the message `Network connection lost.`, unless the object called `close()`.
+- **Text or a close reason that is not UTF-8.** `error` fires with the message `WebSocket closed abnormally`, and then `close` fires with the code `1007`.
+- **A frame or a message that Azion refuses.** Azion closes the socket with `1002`, `1009`, or `1013`, and `error` fires with the close reason as its message. No `close` event fires.
 
 ### Close codes
 
@@ -1035,6 +1062,8 @@ A reason holds at most 123 UTF-8 bytes. A longer reason throws `SyntaxError: Web
 
 When the client closes a hibernatable socket with a close handshake, Azion answers with the same code and reason. A `webSocketClose` handler therefore needs no `close()` call. `close()` does not check `readyState`, so a call from that handler does not throw.
 
+After `close()`, `readyState` is `2` until the client answers with its close frame, and then `3`. When no answer comes in 5 seconds, the object gets a close with the code `1006`.
+
 ### Hibernatable sockets
 
 `ctx.acceptWebSocket(ws, tags)` accepts the server end of a pair as a hibernatable socket. A hibernatable socket stays open while Azion discards the instance of the object. `tags` is an optional array of labels, and Azion converts each one with `String()`. A later `fetch` can accept the same socket again, which changes its tags.
@@ -1045,13 +1074,17 @@ Call `acceptWebSocket()` inside `fetch`, and return the client end in the `101` 
 - The code accepts the socket inside an RPC method.
 - The code accepts the socket in `waitUntil`, after `fetch` returns.
 
+An object holds at most 32,768 hibernatable sockets. Past that number, `acceptWebSocket()` throws `Error: only 32768 websockets can be accepted on a single Durable Object instance`.
+
 `ctx.getWebSockets(tag)` returns the hibernatable sockets of the object that have that tag. With no tag, or with `null`, it returns all of them. Call it in the constructor to rebuild the state of each socket. When a message arrives after Azion discarded the instance, Azion creates a new instance and runs the constructor first.
 
 ### Attachments
 
 `ws.serializeAttachment(value)` stores a structured clone of `value` with the socket. `ws.deserializeAttachment()` returns it, also in a new instance of the object. It returns `undefined` when the socket has no attachment.
 
-An attachment holds at most 16,384 bytes, counted after serialization. A larger value throws an `Error` whose message starts with `A WebSocket 'attachment' cannot be larger than 16384 bytes.` A value that holds a built-in class, such as `URL`, throws `DataCloneError`.
+An attachment holds at most 16,384 bytes, counted after serialization. A larger value throws an `Error` whose message starts with `A WebSocket 'attachment' cannot be larger than 16384 bytes.`, and the socket keeps its earlier attachment. A value that holds a built-in class, such as `URL`, throws `DataCloneError`.
+
+`deserializeAttachment()` returns a new copy of the stored value at each call. A change to the returned value changes nothing until the code calls `serializeAttachment()` again.
 
 ### Auto-responses
 

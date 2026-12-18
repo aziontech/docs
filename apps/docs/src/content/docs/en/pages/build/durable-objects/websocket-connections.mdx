@@ -91,6 +91,8 @@ Azion delivers the events of a hibernatable socket to three methods of the class
 
 When a hibernatable socket ends with no close frame and the class has `webSocketError`, Azion calls only `webSocketError`, with the message `WebSocket closed abnormally`. Without that method, `webSocketClose` receives the code `1006`, `wasClean` set to `false`, and the reason `WebSocket disconnected without sending Close frame.`
 
+An error that a handler throws goes to the log of the Function, and the socket stays open. The log line is `Durable Object webSocketMessage: <error>`, with the name of the handler that threw. A `webSocketClose` handler that runs longer than 5 seconds ends the connection with no close frame.
+
 Azion does not call these methods for a socket accepted with `accept()`. That socket fires `message`, `close`, and `error` events to its listeners instead.
 
 When a message arrives after Azion discarded the instance, Azion creates a new instance and runs the constructor before `webSocketMessage`. In that constructor, `ctx.getWebSockets()` returns the open hibernatable sockets of the object, so the constructor is where the object rebuilds the state of each socket.
@@ -117,7 +119,9 @@ An attachment is a value that the object stores with one socket through `ws.seri
 
 For example, the hibernation sample of [Run a WebSocket server in a Durable Object](/en/documentation/guides/application-development/functions-and-runtime/run-a-websocket-server-in-a-durable-object/) stores `{ id }` in the attachment of each socket. When Azion discards the instance between two messages, each message still carries the same ID as before.
 
-An attachment holds at most 16,384 bytes, counted after serialization. A larger value throws an `Error` whose message starts with `A WebSocket 'attachment' cannot be larger than 16384 bytes.` A value that holds a built-in class, such as `URL`, throws `DataCloneError`.
+An attachment holds at most 16,384 bytes, counted after serialization. A larger value throws an `Error` whose message starts with `A WebSocket 'attachment' cannot be larger than 16384 bytes.`, and the socket keeps its earlier attachment. A value that holds a built-in class, such as `URL`, throws `DataCloneError`.
+
+`deserializeAttachment()` returns a new copy of the stored value at each call. A change to the returned value changes nothing until the code calls `serializeAttachment()` again.
 
 ---
 
@@ -152,7 +156,7 @@ The default `binaryType` of a socket is `"arraybuffer"`. On a socket accepted wi
 TypeError: You must call one of accept() or state.acceptWebSocket() on this WebSocket before sending messages.
 ```
 
-On a closed socket, `send()` throws `InvalidStateError: WebSocket is not open`.
+After the code called `close()` on the socket, or after a socket accepted with `accept()` closed, `send()` throws `InvalidStateError: WebSocket is not open`. On a hibernatable socket that the client closed, `send()` does not throw.
 
 ---
 
@@ -175,7 +179,26 @@ When a client closes a hibernatable socket with a close handshake, Azion answers
 
 On a socket accepted with `accept()`, a `close()` call in its `close` listener answers the client with the code and the reason of that call. For example, a listener that calls `server.close(1000, "Durable Object is closing WebSocket")` answers a client that closed with `client A done` with the reason `Durable Object is closing WebSocket`.
 
-When a socket accepted with `accept()` closes with no close handshake, it fires `error` with the message `WebSocket closed abnormally`, and then `close`.
+On a socket accepted with `accept()`, the end of the connection fires these events:
+
+- **No close frame from the client.** `close` fires with the code `1006`, the reason `WebSocket disconnected without sending Close frame.`, and `wasClean` set to `false`. Then `error` fires with the message `Network connection lost.`, unless the object called `close()`.
+- **Text or a close reason that is not UTF-8.** `error` fires with the message `WebSocket closed abnormally`, and then `close` fires with the code `1007`.
+- **A frame or a message that Azion refuses.** Azion closes the socket with `1002`, `1009`, or `1013`, and `error` fires with the close reason as its message. No `close` event fires.
+
+Azion also closes a socket on its own, with one of these codes and reasons:
+
+| Code | Reason | Azion sends it when |
+| --- | --- | --- |
+| `1001` | `the node is draining` | It stops the service that runs the object, on a socket accepted with `accept()` |
+| `1012` | `the node is draining` | It stops the service that runs the object, on a hibernatable socket |
+| `1012` | `the object restarts` | It restarts the object on another version of the Function, on a socket accepted with `accept()` |
+| `1012` | `the Durable Objects node restarts` | It restarts the service that runs the object, on every socket |
+| `1002` | The broken rule, such as `Reserved bits set` or `Invalid close frame` | A frame from the client breaks the WebSocket protocol |
+| `1009` | `too many queued frames` | Too many frames wait for a slow client |
+| `1009` | `Message too large` | A message from the client is too large |
+| `1013` | `Try Again Later` | Too many messages from clients wait for the objects of the account |
+
+Azion also closes a socket with `1007` when text or a close reason from the client is not UTF-8. On `1001`, `1012`, and `1013`, the client can connect again.
 
 ---
 
