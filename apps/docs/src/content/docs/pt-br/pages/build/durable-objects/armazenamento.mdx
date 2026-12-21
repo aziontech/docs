@@ -1,0 +1,210 @@
+---
+title: Armazenamento
+description: >-
+  Consulte como um Durable Object armazena chaves, valores e tabelas SQL, e o
+  que as APIs de chave-valor e SQL aceitam, retornam e recusam.
+meta_tags: 'durable objects, storage, ctx.storage, key-value storage, sql, ctx.storage.sql, ctx.storage.kv, list keys, transactions, deleteAll, structured clone'
+namespace: documentation_products_durable_objects_storage
+permalink: /documentacao/plataforma/durable-objects/armazenamento/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+O armazenamento é o conjunto dos dados armazenados de um Durable Object, um objeto de [Durable Objects](/pt-br/documentacao/plataforma/durable-objects/). Cada objeto tem o próprio armazenamento, acessado por `ctx.storage`, com uma API de chave-valor e uma API SQL. Os dados são mantidos entre os eventos do objeto. Um evento é uma chamada ao objeto, como uma chamada fetch ou uma chamada de procedimento remoto (RPC) a um dos métodos dele.
+
+Esta página descreve o que o armazenamento de um objeto contém e como cada API se comporta. A assinatura de cada método está em [Durable Objects API](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#armazenamento).
+
+---
+
+## Armazenamento de um objeto
+
+O armazenamento de um objeto pertence ao ID do objeto. O armazenamento de um objeto novo não contém nenhuma chave, então o primeiro `get()` de uma chave retorna `undefined`.
+
+Um namespace converte um nome no mesmo ID todas as vezes. Assim, toda chamada ao mesmo nome chega ao mesmo objeto e aos mesmos dados. Outro nome chega a outro objeto, com armazenamento próprio. O mesmo nome em outro namespace dá outro ID e, portanto, outro armazenamento.
+
+Por exemplo, uma classe de contador armazena a sua contagem sob a chave `value` e a lê com `get()`. Duas chamadas para incrementar o objeto chamado `A` retornam 1 e depois 2. Uma chamada para ler o objeto chamado `B` retorna 0: `get()` retorna `undefined` para a chave `value` dele, e a classe usa 0 no lugar.
+
+`ctx.storage` contém três partes:
+
+| Parte | Acessada por | O que contém |
+| --- | --- | --- |
+| API de chave-valor | `ctx.storage` e `ctx.storage.kv` | Chaves e valores |
+| API SQL | `ctx.storage.sql` | Tabelas e as linhas delas |
+| Alarme | `ctx.storage.setAlarm()` | O único alarme do objeto |
+
+O alarme é descrito em [Alarmes](/pt-br/documentacao/plataforma/durable-objects/alarmes/).
+
+---
+
+## API de chave-valor
+
+A API de chave-valor armazena um valor sob uma chave do tipo string. Os métodos dela são assíncronos e retornam uma promise, e cada um está documentado em [Durable Objects API](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#armazenamento).
+
+| Método | O que faz |
+| --- | --- |
+| `get(key)` | Lê uma chave. Retorna o valor dela, ou `undefined` quando a chave não existe |
+| `get(keys)` | Lê um array de chaves. Retorna um `Map` apenas das chaves que existem |
+| `put(key, value)` | Escreve uma chave |
+| `put(entries)` | Escreve cada entrada de um `Map` ou de um objeto JavaScript simples |
+| `delete(key)` | Exclui uma chave. Retorna `true` quando a chave existia |
+| `delete(keys)` | Exclui um array de chaves. Retorna o número de chaves excluídas |
+| `list(options)` | Retorna um `Map` de chaves e valores, na ordem das chaves |
+| `deleteAll()` | Exclui todas as chaves, o alarme e todas as tabelas e views SQL |
+
+`put(entries)` escreve todas as entradas ou nenhuma delas: se um valor não puder ser armazenado, a Azion não armazena nenhuma entrada da chamada. Um array passado a `put(entries)` não é uma lista de entradas. A Azion o trata como um objeto JavaScript com as chaves `"0"`, `"1"` e assim por diante.
+
+### API de chave-valor síncrona
+
+`ctx.storage.kv` lê e escreve as mesmas chaves que os métodos assíncronos, com chamadas síncronas: `kv.get()`, `kv.put()`, `kv.delete()` e `kv.list()`. Um valor escrito com `kv.put()` é lido por `ctx.storage.get()`, e um valor escrito com `ctx.storage.put()` é lido por `kv.get()`.
+
+`kv.list()` recebe as opções de `list()` e retorna um iterador de pares `[key, value]` em vez de um `Map`. Apenas um iterador de `kv.list()` pode existir por vez: uma leitura de um iterador depois de uma segunda chamada `kv.list()` lança um `Error`. Para a mensagem e a correção, consulte [Solucione problemas de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/solucao-de-problemas/#armazenamento-sql-e-estado).
+
+---
+
+## Chaves e valores
+
+As chaves são strings. A Azion converte uma chave numérica em string, então `put(123, value)` armazena a chave `"123"`. Uma chave `Symbol` lança um erro, e a string vazia é uma chave válida.
+
+Os valores são clones estruturados: um valor armazenado volta com os mesmos tipos que tinha quando o código o escreveu. Por exemplo, um objeto JavaScript que contém um `Date`, um `Map`, um `Uint8Array` e um `bigint` volta de `get()` com os mesmos quatro tipos.
+
+| Valor | Resultado |
+| --- | --- |
+| `Map`, `Set`, `Uint8Array`, `bigint`, `Date` e `null` | Armazenado, com o mesmo tipo |
+| Um valor com ciclos | Armazenado |
+| Um stub de `namespace.get()` | Armazenado |
+| `undefined` | Armazenado. `get()` retorna `undefined`, e `list()` retorna a chave |
+| `URL`, `Headers`, `Request`, `Response`, `Blob` e as outras classes nativas | `DataCloneError` |
+| Uma função | `DataCloneError` |
+| Um stub recebido por RPC, ou um `RpcTarget` | `DataCloneError` |
+
+Um `put()` que lança `DataCloneError` não armazena nada. A mensagem nomeia o que não pôde ser armazenado, como `Could not serialize object of type "URL". This type does not support serialization.` para um `URL`, ou `() => 1 could not be cloned.` para uma função.
+
+O tamanho de um valor armazenado tem um limite. Uma chave não tem limite de tamanho próprio, mas conta com o valor dela para esse limite. Para esse limite e o erro que um valor acima dele lança, consulte [Limites de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/limites/#limites-de-armazenamento-e-sql).
+
+---
+
+## Ordem das chaves e listagens
+
+`list(options)` retorna um `Map` de chaves e valores na ordem crescente de bytes em UTF-8 das chaves. Como as chaves são strings, `"10"` fica antes de `"9"`. Preencha os números até uma mesma largura quando o código os listar em ordem.
+
+Sem opções, `list()` retorna todas as chaves do objeto. As opções restringem o resultado e se combinam entre si:
+
+| Opção | O que faz |
+| --- | --- |
+| `prefix` | Retorna apenas as chaves que começam com essa string |
+| `start` | Começa nessa chave, que é incluída |
+| `startAfter` | Começa depois dessa chave |
+| `end` | Para antes dessa chave, que não é incluída |
+| `reverse` | Retorna as chaves em ordem decrescente |
+| `limit` | Retorna no máximo esse número de chaves. Com `reverse`, retorna as últimas chaves |
+
+`list()` não tem limite para o número de chaves que retorna. Sem `limit`, ele retorna todas as chaves que correspondem às opções. Por exemplo, um objeto com 300 chaves retorna 300 chaves de `list()`, e 200 de `list({ limit: 200 })`.
+
+Por exemplo, um objeto contém as chaves `a`, `k:1`, `k:2`, `k:3`, `ret` e `z:1`. Estas chamadas retornam estas chaves:
+
+| Chamada | Chaves retornadas |
+| --- | --- |
+| `list({ prefix: "k:" })` | `k:1`, `k:2`, `k:3` |
+| `list({ start: "k:2", end: "z" })` | `k:2`, `k:3`, `ret` |
+| `list({ startAfter: "k:2" })` | `k:3`, `ret`, `z:1` |
+| `list({ reverse: true, limit: 2 })` | `z:1`, `ret` |
+
+---
+
+## Transações
+
+Uma transação confirma em conjunto um grupo de leituras e escritas no armazenamento, ou reverte todas elas. Dois métodos de `ctx.storage` executam uma transação, e os dois estão documentados em [Durable Objects API](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#armazenamento).
+
+`transaction(callback)` executa um callback assíncrono. O callback recebe `txn`, que tem os métodos de `ctx.storage` mais `rollback()`. `transactionSync(callback)` executa um callback síncrono, como várias chamadas `kv.put()` ou `sql.exec()`.
+
+A forma como o callback termina decide o resultado:
+
+| O callback | Resultado |
+| --- | --- |
+| Retorna | A transação é confirmada. `transaction()` resolve para o valor do callback, e `transactionSync()` retorna esse valor |
+| Lança um erro | A transação é revertida, e o método relança o erro do callback |
+| Chama `txn.rollback()` | A transação é revertida. Apenas `transaction()` passa `txn` |
+
+Por exemplo, um callback que escreve uma chave e depois lança um erro não deixa nenhuma chave. Depois do erro, `get()` retorna `undefined` para essa chave. O mesmo vale para uma linha que `sql.exec()` insere dentro de `transactionSync()`.
+
+Mais quatro regras se aplicam às transações:
+
+- `txn.get()` e `txn.list()` retornam as escritas e as exclusões da transação.
+- As transações no armazenamento de um objeto são executadas uma após a outra.
+- Uma chamada `transaction()` dentro de um callback é aninhada na transação externa.
+- `txn.put()` lança `DataCloneError` na chamada, e não na confirmação.
+
+Uma chamada a `rollback()` fora de uma transação lança um `TypeError`. Para a mensagem e a correção, consulte [Solucione problemas de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/solucao-de-problemas/#armazenamento-sql-e-estado).
+
+---
+
+## SQL
+
+`ctx.storage.sql` executa instruções SQL em um banco de dados SQLite que pertence a um objeto. Cada objeto tem as próprias tabelas, então dois objetos de uma mesma classe nunca leem as linhas um do outro. Os métodos estão documentados em [Durable Objects API](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#sql).
+
+`sql.exec(query, ...bindings)` executa uma query de forma síncrona e retorna um cursor sobre as linhas. Cada placeholder `?` na query recebe um valor de `bindings`, em ordem. Uma query pode conter várias instruções: elas são executadas em ordem, apenas a última recebe valores vinculados, e as linhas dela formam o cursor.
+
+Mais dois membros completam `ctx.storage.sql`. `sql.prepare(query)` retorna uma função simples que executa a query com os valores vinculados que recebe. `sql.databaseSize` é o tamanho do banco de dados do objeto, em bytes. Para agrupar várias instruções em uma transação, chame-as dentro de `ctx.storage.transactionSync()`.
+
+Um valor vinculado pode ser um número, uma string, `null` ou um `Uint8Array`. `true` é vinculado como `1`, e `undefined` é vinculado como `NULL`. Um `bigint` não é aceito como valor vinculado, embora `put()` armazene um, e uma coluna `BLOB` é lida de volta como um `ArrayBuffer`.
+
+Toda falha de `exec()` é um `Error` cuja mensagem começa com `SQL error: `. Para cada mensagem, consulte [Solucione problemas de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/solucao-de-problemas/#armazenamento-sql-e-estado).
+
+### Instruções recusadas
+
+Azion Runtime recusa as instruções, as funções e os nomes desta tabela. Uma instrução recusada lança um `Error` cuja mensagem começa com `SQL error: `, e a maioria dessas mensagens contém `not authorized`:
+
+| Recusado | Detalhe |
+| --- | --- |
+| `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT` e `RELEASE` | Agrupe as instruções com `ctx.storage.transactionSync()` |
+| `ATTACH`, `DETACH` e `VACUUM` | `VACUUM` falha com `authorization denied` |
+| `REINDEX` sem nome | Recusado quando a instrução não nomeia nenhum índice e nenhuma tabela |
+| Tabelas, índices, triggers e views temporários | Crie-os como tabelas, índices, triggers e views comuns |
+| As funções `load_extension`, `sqlite_version` e `sqlite_source_id` | A mensagem nomeia a função |
+| Tabelas virtuais que não sejam `fts5` e `fts5vocab` | A busca de texto completo com `fts5` funciona |
+| Nomes de tabela, índice, trigger e view que começam com `_azion_`, `_cf_` ou `_litestream_`, em maiúsculas ou minúsculas | Reservados. Um nome que apenas contém `azion_` é aceito. Uma coluna pode ter um nome reservado, mas uma query que lê a coluna falha |
+| Nomes que começam com `sqlite_` | A mensagem contém `object name reserved for internal use` |
+| A maioria dos pragmas, como `PRAGMA journal_mode =` e `PRAGMA user_version =` | `table_list`, `table_info` e `foreign_keys` são permitidos |
+
+Funções JSON como `json_extract` funcionam. A função matemática `sqrt()` não existe, e uma query que a chama falha com `no such function: sqrt`. A lista completa dos pragmas permitidos está em [Durable Objects API](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#sql).
+
+O comprimento de uma instrução, o tamanho de um valor vinculado e o número de colunas de uma tabela têm limites. Para cada valor, consulte [Limites de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/limites/#limites-de-armazenamento-e-sql).
+
+---
+
+## Exclua todos os dados
+
+`deleteAll()` exclui todo o armazenamento de um objeto: todas as chaves, o alarme e todas as tabelas e views SQL. Depois da chamada, `list()` retorna um `Map` vazio, e o banco de dados do objeto não contém nenhuma tabela. O armazenamento fica, então, tão vazio quanto o armazenamento de um objeto novo.
+
+Chame `deleteAll()` fora de uma transação. Dentro de `transaction()` ou de `transactionSync()`, ele lança `Error: deleteAll: cannot start a transaction within a transaction`.
+
+Como `deleteAll()` também remove o alarme, chame `setAlarm()` de novo quando o objeto ainda precisar de um. Para saber como um alarme se comporta, consulte [Alarmes](/pt-br/documentacao/plataforma/durable-objects/alarmes/).
+
+---
+
+## Dados armazenados e a instância
+
+Os dados armazenados são mantidos quando a Azion descarta a instância de um objeto, e os campos em memória não são. A instância é a instância JavaScript da classe que executa os eventos do objeto enquanto o objeto está em memória.
+
+Após 60 segundos sem eventos, a Azion pode descartar a instância de um objeto. O próximo evento cria uma nova instância e executa o construtor de novo. Os campos em memória são perdidos. Os dados armazenados são mantidos.
+
+Uma chamada a `ctx.abort()` descarta a instância de propósito, e a próxima chamada também encontra os dados armazenados intactos.
+
+Por exemplo, uma classe conta as suas chamadas em um campo e no armazenamento. Duas chamadas com 19 segundos de intervalo chegam à mesma instância, e o campo indica 2. Uma chamada depois de um longo período ocioso chega a uma nova instância: o campo indica 1, e a contagem armazenada indica 3.
+
+Mantenha em `ctx.storage` cada valor de que um evento posterior precisa, e use os campos da instância como cache. Para saber como carregar os campos no construtor, consulte [Durable Objects API](/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#tempo-de-vida-da-instancia).
+
+---
+
+## Recursos relacionados
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Durable Objects API" href="/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/">A assinatura e o valor de retorno de cada método de armazenamento e de SQL.</DocItem>
+  <DocItem title="Limites de Durable Objects" href="/pt-br/documentacao/plataforma/durable-objects/limites/">O tamanho de um valor armazenado, de uma instrução SQL e de um valor vinculado, com o erro acima de cada um.</DocItem>
+  <DocItem title="Solucione problemas de Durable Objects" href="/pt-br/documentacao/plataforma/durable-objects/solucao-de-problemas/">As mensagens de erro do armazenamento e do SQL, com a causa e a correção de cada uma.</DocItem>
+  <DocItem title="Alarmes" href="/pt-br/documentacao/plataforma/durable-objects/alarmes/">O alarme que cada objeto mantém no armazenamento, e quando a Azion o executa.</DocItem>
+</ItemList>
+</FrameBox>

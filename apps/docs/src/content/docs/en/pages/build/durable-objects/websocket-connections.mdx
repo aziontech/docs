@@ -1,0 +1,221 @@
+---
+title: WebSocket connections
+description: >-
+  Look up how a Durable Object accepts WebSocket connections, the handlers of a
+  hibernatable socket, tags, attachments, auto-responses, and close codes.
+meta_tags: 'durable objects, websocket, websocket connections, hibernatable websocket, acceptWebSocket, getWebSockets, websocket tags, attachment, auto-response, close code, close reason'
+namespace: documentation_products_durable_objects_websocket_connections
+permalink: /documentation/platform/durable-objects/websocket-connections/
+---
+
+import FrameBox from '@aziontech/webkit/frame-box'
+import ItemList from '@aziontech/webkit/item-list'
+import DocItem from '@aziontech/webkit/doc-item'
+
+WebSocket connections are a Feature of [Durable Objects](/en/documentation/platform/durable-objects/) that lets one Durable Object hold the server end of many WebSocket connections. A [Function](/en/documentation/platform/functions/) passes each upgrade request to the object, and the object accepts the socket. Every connection that reaches one object is a socket of that object, so the object can send a message to all of them. A chat room works this way.
+
+An object accepts a socket in one of two ways, and the choice decides whether the instance of the object stays in memory. With `accept()`, the instance stays in memory while the socket is open. With `ctx.acceptWebSocket()`, the socket is hibernatable: it stays open while Azion discards the idle instance, and a message on the socket creates a new instance.
+
+This page uses the terms stub, instance, and event as the [Glossary](/en/documentation/platform/durable-objects/glossary/) defines them. To accept a connection step by step, refer to [Run a WebSocket server in a Durable Object](/en/documentation/guides/application-development/functions-and-runtime/run-a-websocket-server-in-a-durable-object/). For the signature of each method, refer to [Durable Objects API](/en/documentation/devtools/runtime/api-reference/durable-objects/#websocket-connections).
+
+---
+
+## Connection path
+
+A WebSocket connection reaches an object through the Function. The Function passes the upgrade request with `stub.fetch(request)` and returns the `101` response that it gets back.
+
+Solid arrows carry the request, dotted arrows carry the response, and thick arrows carry the messages of the open socket. Each label starts with the number of its step in the list that follows.
+
+```mermaid
+%%{init: {"layout": "elk", "elk": {"cycleBreakingStrategy": "MODEL_ORDER"}, "themeVariables": {"fontSize": "13px"}, "flowchart": {"nodeSpacing": 24, "rankSpacing": 36, "padding": 8, "wrappingWidth": 150, "useMaxWidth": true}, "sequence": {"width": 120, "actorMargin": 30, "useMaxWidth": true}}}%%
+flowchart TD
+  Client(["Client"])
+  Function["Function"]
+  Object["Durable Object"]
+  Client -->|"1. upgrade request"| Function
+  Function -->|"2. stub.fetch(request)"| Object
+  Object -.->|"3. 101 with the client end"| Function
+  Function -.->|"4. 101"| Client
+  Client ==>|"5. messages"| Object
+  Object ==>|"5. messages"| Client
+```
+
+1. The client sends a request with the `Upgrade: websocket` and `Sec-WebSocket-Key` headers to the domain that serves the Function.
+2. The Function gets a stub for the object and passes the incoming request with `stub.fetch(request)`.
+3. In its `fetch` method, the object creates a `WebSocketPair`, accepts the server end, and returns `new Response(null, { status: 101, webSocket: client })`.
+4. The Function returns that `101` response to the client, and the upgrade completes.
+5. Messages flow in both directions between the client and the server end that the object holds.
+
+Check the `Upgrade` header in the Function before it calls the object, and answer `426` when the request is not a WebSocket upgrade. For such a request, `stub.fetch()` still resolves with status `101`, an empty body, and no error. When the Function passes that `101` to a client that did not ask for a WebSocket, the client gets an empty `500`.
+
+---
+
+## Event listeners and hibernation
+
+An object accepts the server end of a `WebSocketPair` with `server.accept()`, which sends its events to listeners, or with `ctx.acceptWebSocket(server, tags)`, which makes it hibernatable.
+
+| Call | Events arrive through | The instance |
+| --- | --- | --- |
+| `server.accept()` | Listeners added with `server.addEventListener()` | Stays in memory while the socket is open |
+| `ctx.acceptWebSocket(server, tags)` | The WebSocket handler methods of the class | Can be discarded while the socket stays open |
+
+After 60 seconds with no events, Azion can discard the instance of an object. The next event creates a new instance and runs the constructor again. Fields in memory are lost, and stored data is kept. For more information, refer to [Instance lifetime](/en/documentation/devtools/runtime/api-reference/durable-objects/#instance-lifetime).
+
+A socket accepted with `accept()` keeps the instance in memory, so a field of the class can hold the state of every connection. With a hibernatable socket, the object keeps the state of each socket in an attachment, which the constructor of the new instance reads. Use `accept()` when the object is busy while its sockets are open. When connections stay idle for a long time, use `ctx.acceptWebSocket()`.
+
+For example, two clients connect to one object through hibernatable sockets and send nothing for 100 seconds. When Azion discards the instance in that time, both sockets stay open, and the next message reaches a new instance whose constructor reads both attachments.
+
+Call `ctx.acceptWebSocket()` inside the `fetch` method, and return the client end in the `101` response of that same call. Azion drops the socket when the call ends in three cases:
+
+- No `101` response returns the socket.
+- The code accepts the socket inside an RPC method.
+- The code accepts the socket in `waitUntil`, after `fetch` returns.
+
+---
+
+## Hibernatable socket handlers
+
+Azion delivers the events of a hibernatable socket to three methods of the class: `webSocketMessage`, `webSocketClose`, and `webSocketError`.
+
+| Handler | Azion calls it | Arguments |
+| --- | --- | --- |
+| `webSocketMessage` | For each message, except one that the auto-response answers | `ws`, and `message` |
+| `webSocketClose` | When the client closes the socket or disconnects. Also for `1007` when the class has no `webSocketError` | `ws`, `code`, `reason`, and `wasClean` |
+| `webSocketError` | When Azion closes the socket with `1002`, `1007`, `1009`, or `1013` | `ws`, and an `Error` |
+
+`wasClean` is `true` when the close handshake finished. For example, when a client closes with the code `4001` and the reason `bob leaves`, Azion calls `webSocketClose(ws, 4001, "bob leaves", true)`.
+
+When a client disconnects with no close frame, Azion calls `webSocketClose(ws, 1006, reason, false)`, also when the class has `webSocketError`. The reason is `WebSocket disconnected without sending Close frame.` Remove the state of a socket in `webSocketClose`, so that the cleanup runs on this close too.
+
+`webSocketError` runs only for a close that Azion starts: `1002`, `1007`, `1009`, or `1013`. The message of its `Error` is `WebSocket closed abnormally` for `1007`, and the close reason for the other codes. Azion does not call `webSocketClose` after `webSocketError` for the same socket. Without `webSocketError`, a `1007` close calls `webSocketClose`, and a `1002`, `1009`, or `1013` close calls no handler. To remove the state of a socket on those closes too, add `webSocketError` with the same cleanup as `webSocketClose`.
+
+An error that a handler throws goes to the log of the Function, and the socket stays open. The log line is `Durable Object webSocketMessage: <error>`, with the name of the handler that threw. A `webSocketClose` handler that runs longer than 5 seconds ends the connection with no close frame.
+
+Azion does not call these methods for a socket accepted with `accept()`. That socket fires `message`, `close`, and `error` events to its listeners instead.
+
+When a message arrives after Azion discarded the instance, Azion creates a new instance and runs the constructor before `webSocketMessage`. In that constructor, `ctx.getWebSockets()` returns the open hibernatable sockets of the object, so the constructor is where the object rebuilds the state of each socket.
+
+---
+
+## Socket tags
+
+A tag is a label that `ctx.acceptWebSocket(server, tags)` puts on a hibernatable socket, and `ctx.getWebSockets(tag)` returns the sockets of the object that carry that tag. Use tags to reach one group of the sockets of an object, such as the sockets of one user.
+
+`tags` is an optional array, and its default is an empty array. Azion converts each tag with `String()`. `ctx.getWebSockets()` with no tag, or with `null`, returns every hibernatable socket of the object. The list never holds a socket of another object.
+
+For example, each socket of an object carries its own tag, such as `alice`, and the shared tag `all`. With two clients connected, `getWebSockets("alice")` returns one socket and `getWebSockets("all")` returns two.
+
+A later `fetch` call can accept the same socket again with other tags. The socket keeps its identity, and its tags change.
+
+---
+
+## Socket attachments
+
+An attachment is a value that the object stores with one socket through `ws.serializeAttachment(value)` and reads with `ws.deserializeAttachment()`. It holds the state of that socket, such as an ID that the object gives to the connection.
+
+`serializeAttachment()` stores a structured clone of the value. `deserializeAttachment()` returns that value, or `undefined` when the socket has no attachment. The attachment stays readable after Azion discards the instance, so the constructor of the new instance reads the state of each socket from it.
+
+For example, the hibernation sample of [Run a WebSocket server in a Durable Object](/en/documentation/guides/application-development/functions-and-runtime/run-a-websocket-server-in-a-durable-object/) stores `{ id }` in the attachment of each socket. When Azion discards the instance between two messages, each message still carries the same ID as before.
+
+An attachment holds at most 16,384 bytes, counted after serialization. A larger value throws an `Error` whose message starts with `A WebSocket 'attachment' cannot be larger than 16384 bytes.`, and the socket keeps its earlier attachment. A value that holds a built-in class, such as `URL`, throws `DataCloneError`.
+
+`deserializeAttachment()` returns a new copy of the stored value at each call. A change to the returned value changes nothing until the code calls `serializeAttachment()` again.
+
+---
+
+## Auto-response pairs
+
+An auto-response is one pair of a request text and a response text that an object sets with `ctx.setWebSocketAutoResponse()`. The pair is a `WebSocketRequestResponsePair`, such as `new WebSocketRequestResponsePair("ping", "pong")`.
+
+When a text message on a hibernatable socket matches the request text exactly, Azion sends the response text. The answer runs no method of the class and creates no instance.
+
+For example, an object sets the pair `ping` and `pong`. After 100 seconds with no messages, a client sends `ping` and receives `pong` before any method of the class runs.
+
+One pair applies to the whole object. `null` or `undefined` clears it. Two members of `ctx` read it:
+
+| Member | Returns |
+| --- | --- |
+| `ctx.getWebSocketAutoResponse()` | The pair, with its `request` and `response` properties, or `null` |
+| `ctx.getWebSocketAutoResponseTimestamp(ws)` | A `Date` with the time of the last auto-response on `ws`, or `null` |
+
+Each side of the pair holds at most 2048 UTF-8 bytes. A longer side throws a `RangeError`, such as `Request cannot be larger than 2048 bytes. A request of size 2049 was provided.`
+
+---
+
+## Message types
+
+A text message reaches the object as a string, and a binary message reaches it as an `ArrayBuffer`, whichever call accepted the socket. A socket accepted with `accept()` carries the message in `event.data` of its `message` listener. A hibernatable socket passes it as the `message` argument of `webSocketMessage`.
+
+The default `binaryType` of a socket is `"arraybuffer"`. On a socket accepted with `accept()` whose `binaryType` is `"blob"`, a binary message arrives as a `Blob`.
+
+`ws.send(data)` sends a string, an `ArrayBuffer`, or a view of one. It works only on an accepted, open socket. Before `accept()` or `ctx.acceptWebSocket()`, it throws this error:
+
+```text
+TypeError: You must call one of accept() or state.acceptWebSocket() on this WebSocket before sending messages.
+```
+
+After the code called `close()` on the socket, or after a socket accepted with `accept()` closed, `send()` throws `InvalidStateError: WebSocket is not open`. On a hibernatable socket that the client closed, `send()` does not throw.
+
+---
+
+## Close codes and reasons
+
+`ws.close(code, reason)` closes a socket from the object, and the code decides whether the call succeeds. The default code is `1000`, and the default reason is an empty string. Use `1000`, or a code from `3000` to `4999`.
+
+| Code | Result |
+| --- | --- |
+| `1000`, and `3000` to `4999` | Accepted. The client receives the same code |
+| `1001` to `2999`, except `1004`, `1005`, `1006`, and `1015` | Accepted and sent. The client can reject the code |
+| `1004`, `1005`, `1006`, `1015` | The call throws `InvalidAccessError` |
+| Outside `1000` to `4999`, such as `5000` | The call throws `InvalidAccessError` |
+
+A client can treat a code from `1001` to `2999` as invalid. For example, with `2999` the client drops the connection and receives `1006`, while `1001` to `1003` and `1007` to `1012` reach the client unchanged.
+
+The message of the `InvalidAccessError` names the code, such as `Invalid WebSocket close code: 1005.` A reason holds at most 123 UTF-8 bytes, and a longer reason throws `SyntaxError: WebSocket close reason must not exceed 123 bytes`.
+
+When a client closes a hibernatable socket with a close handshake, Azion answers the client with the same code and reason. A `webSocketClose` handler therefore needs no `close()` call. For example, a client that closes with `1000` and `client A done` receives `1000` and `client A done`.
+
+On a socket accepted with `accept()`, a `close()` call in its `close` listener answers the client with the code and the reason of that call. For example, a listener that calls `server.close(1000, "Durable Object is closing WebSocket")` answers a client that closed with `client A done` with the reason `Durable Object is closing WebSocket`.
+
+On a socket accepted with `accept()`, the end of the connection fires these events:
+
+- **No close frame from the client.** `close` fires with the code `1006`, the reason `WebSocket disconnected without sending Close frame.`, and `wasClean` set to `false`. Then `error` fires with the message `Network connection lost.`, unless the object called `close()`.
+- **Text or a close reason that is not UTF-8.** `error` fires with the message `WebSocket closed abnormally`, and then `close` fires with the code `1007`.
+- **A frame or a message that Azion refuses.** Azion closes the socket with `1002`, `1009`, or `1013`, and `error` fires with the close reason as its message. No `close` event fires.
+
+Azion also closes a socket on its own, with one of these codes and reasons:
+
+| Code | Reason | Azion sends it when |
+| --- | --- | --- |
+| `1001` | `the node is draining` | It stops the service that runs the object, on a socket accepted with `accept()` |
+| `1012` | `the node is draining` | It stops the service that runs the object, on a hibernatable socket |
+| `1012` | `the object restarts` | It restarts the object on another version of the Function, on a socket accepted with `accept()` |
+| `1012` | `the Durable Objects node restarts` | It restarts the service that runs the object, on every socket |
+| `1002` | The broken rule, such as `Reserved bits set` or `Invalid close frame` | A frame from the client breaks the WebSocket protocol |
+| `1009` | `too many queued frames` | Too many frames wait for a slow client |
+| `1009` | `Message too large` | A message from the client is too large |
+| `1013` | `Try Again Later` | Too many messages from clients wait for the objects of the account |
+
+Azion also closes a socket with `1007` when text or a close reason from the client is not UTF-8. On `1001`, `1012`, and `1013`, the client can connect again.
+
+---
+
+## Limits
+
+A close reason holds at most 123 UTF-8 bytes, and an attachment holds at most 16,384 bytes after serialization. Each side of an auto-response pair holds at most 2048 UTF-8 bytes.
+
+For every limit on the WebSocket connections of an object, and what your code gets past each one, refer to [Durable Objects limits](/en/documentation/platform/durable-objects/limits/#limits-on-websockets).
+
+---
+
+## Related resources
+
+<FrameBox>
+<ItemList>
+  <DocItem title="Run a WebSocket server in a Durable Object" href="/en/documentation/guides/application-development/functions-and-runtime/run-a-websocket-server-in-a-durable-object/">The steps and the complete samples that accept connections with each kind of socket.</DocItem>
+  <DocItem title="Build a chat room with Durable Objects" href="/en/documentation/guides/application-development/functions-and-runtime/build-a-chat-room-with-durable-objects/">A tutorial that builds a chat room on the WebSocket connections of one object.</DocItem>
+  <DocItem title="Durable Objects API" href="/en/documentation/devtools/runtime/api-reference/durable-objects/#websocket-connections">The signature of every socket member, handler, and state method on this page.</DocItem>
+  <DocItem title="Durable Objects limits" href="/en/documentation/platform/durable-objects/limits/#limits-on-websockets">The size bounds of attachments, auto-responses, and close reasons.</DocItem>
+  <DocItem title="WebSocket" href="/en/documentation/devtools/runtime/api-reference/websocket/">The WebSocket API of Azion Runtime, for a Function that accepts a connection outside a Durable Object.</DocItem>
+</ItemList>
+</FrameBox>

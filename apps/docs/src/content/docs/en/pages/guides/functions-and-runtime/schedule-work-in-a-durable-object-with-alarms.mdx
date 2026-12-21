@@ -1,0 +1,147 @@
+---
+title: Schedule work in a Durable Object with alarms
+description: >-
+  Set an alarm in a Durable Object, run the work in the alarm handler with no
+  request to start it, and write a handler that is safe to run again.
+meta_tags: 'durable objects, alarms, alarm handler, setAlarm, getAlarm, deleteAlarm, alarmInfo, alarm retries, scheduled work, azion runtime, functions'
+namespace: docs_guides_schedule_work_in_a_durable_object_with_alarms
+permalink: /documentation/guides/application-development/functions-and-runtime/schedule-work-in-a-durable-object-with-alarms/
+---
+
+import DocCardGroup from '@aziontech/webkit/doc-card-group'
+import DocCard from '@aziontech/webkit/doc-card'
+
+You schedule work in a Durable Object with an alarm, from the code of its class. An alarm is a time that an object of [Durable Objects](/en/documentation/platform/durable-objects/) sets with `ctx.storage.setAlarm()`. When the alarm is due, Azion calls the `alarm()` method of the class, with no request to start it.
+
+The example on this page is one [Function](/en/documentation/platform/functions/). It stores the body of each request in an object. The object sends every stored body to an upstream server as one batch, 10 seconds after the first body.
+
+---
+
+## Prerequisites
+
+- A Function that exports the class, with a binding for the class: an environment variable of the account whose value is `durable-object:<ClassName>`. To create one, refer to [Bind a Durable Object class to a Function](/en/documentation/guides/application-development/functions-and-runtime/bind-a-durable-object-class-to-a-function/).
+
+The example uses the class `Batcher` and a binding with the key `BATCHER` and the value `durable-object:Batcher`. It sends each batch to `https://example.com/upstream`. Replace these values with your own.
+
+---
+
+## Add the alarm handler
+
+The alarm handler is the `alarm(alarmInfo)` method of the class of a Durable Object. Azion calls it when the alarm of the object is due. When the class has no `alarm()` method, `setAlarm()` still succeeds, and Azion drops the alarm as if the handler ran.
+
+Declare the method in the class that extends `DurableObject`. Azion passes it one argument, `alarmInfo`, with three properties:
+
+- `scheduledTime`: a time, as a Unix timestamp in milliseconds. It is a number, not a `Date`.
+- `retryCount`: the number of failed runs so far.
+- `isRetry`: `true` when `retryCount` is above 0.
+
+On a first run, `alarmInfo` holds these values:
+
+```json
+{
+  "scheduledTime": 1797458663000,
+  "retryCount": 0,
+  "isRetry": false
+}
+```
+
+On a first run, `scheduledTime` is the time that the object passed to `setAlarm()`. On a retry, it is the time of that retry, not the time that the code set. To know the original time on a retry, keep it in storage when you set the alarm.
+
+---
+
+## Set the alarm
+
+A Durable Object sets its own alarm with `ctx.storage.setAlarm(time)`, in the method that receives the work to schedule. Each object has one alarm, and a new `setAlarm()` call replaces the earlier time.
+
+To set the alarm only when none is set:
+
+1. Call `ctx.storage.getAlarm()`. It returns the alarm time as a Unix timestamp in milliseconds, or `null`.
+2. If the result is `null`, call `ctx.storage.setAlarm(time)`. Pass a `Date` or a Unix timestamp in milliseconds as `time`.
+
+`getAlarm()` then returns the time that the code set, and Azion calls `alarm()` at that time. Because of the `null` check, the first call sets the time and a later call does not move it.
+
+Pass a valid time. When the time is `NaN`, an invalid `Date`, negative, or infinite, `setAlarm()` throws this error:
+
+```text
+TypeError: The alarm time must be a valid Date or a finite number of milliseconds since 1970-01-01, 0 or more
+```
+
+The alarm then stays as it was.
+
+---
+
+## Do the work in the handler
+
+Inside `alarm()`, the code reads the work that the Durable Object stored and does it. An outbound `fetch()` call works inside the handler. One run of the handler can last up to 15 minutes.
+
+This Function stores each request body in an object named `main`. The object sets an alarm 10 seconds after the first body. The handler sends every stored body to the upstream server:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    return env.BATCHER.getByName("main").fetch(request);
+  },
+};
+
+export class Batcher extends DurableObject {
+  async fetch(request) {
+    const key = `${Date.now()}:${crypto.randomUUID()}`;
+    await this.ctx.storage.put(key, await request.text());
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + 10_000);
+    }
+    return Response.json({ queued: key });
+  }
+
+  async alarm(alarmInfo) {
+    if (alarmInfo.isRetry) {
+      console.log(`alarm retry ${alarmInfo.retryCount}`);
+    }
+    const batch = await this.ctx.storage.list();
+    const response = await fetch("https://example.com/upstream", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify([...batch.values()]),
+    });
+    if (!response.ok) {
+      throw new Error(`upstream answered ${response.status}`);
+    }
+    await this.ctx.storage.delete([...batch.keys()]);
+  }
+}
+```
+
+The upstream server receives one `POST` request 9 to 10 seconds after the first request. `Date.now()` advances in whole seconds, so the delay is not exactly 10 seconds. Its body is a JSON array of every stored body. The handler then deletes the bodies that it sent. When the upstream server answers with an error status, the handler throws, so Azion runs the alarm again.
+
+During `alarm()`, `getAlarm()` returns `null` unless the handler set a new alarm, so the next request that stores a body sets a new one.
+
+---
+
+## Handle a failed run
+
+When the `alarm()` method of a Durable Object throws, Azion runs it again after 2, 4, 8, 16, 32, and 64 seconds. A failing alarm runs at most seven times: the first run and six retries. On the retries, `alarmInfo.retryCount` goes from 1 to 6, and `alarmInfo.isRetry` is `true`.
+
+After the seventh failed run, Azion drops the alarm, and `getAlarm()` returns `null`. To keep the work past the retries, catch the errors that your code can recover from inside the handler. Then set a new alarm if the work must go on.
+
+Azion delivers an alarm at least once, so the handler can run twice for one alarm. Write a handler that is safe to run again. For example, if a run fails after the upstream server accepted the batch, the retry sends the same bodies again.
+
+For the limits on alarms, refer to [Durable Objects limits](/en/documentation/platform/durable-objects/limits/#limits-on-alarms).
+
+---
+
+## Remove the alarm
+
+`ctx.storage.deleteAlarm()` removes the alarm of a Durable Object, so Azion does not call `alarm()` for it. After the call, `getAlarm()` returns `null`.
+
+`ctx.storage.deleteAll()` removes the alarm too, with the stored data of the object. To schedule the work again, call `ctx.storage.setAlarm(time)`.
+
+---
+
+## Next steps
+
+<DocCardGroup cols={2}>
+  <DocCard title="Durable Objects API" href="/en/documentation/devtools/runtime/api-reference/durable-objects/#alarms" label="Every alarm method of ctx.storage, the alarmInfo argument, and what each call returns." />
+  <DocCard title="Troubleshoot Durable Objects" href="/en/documentation/platform/durable-objects/troubleshooting/" label="The cause and the fix for each error message that your code can get from an object." />
+</DocCardGroup>

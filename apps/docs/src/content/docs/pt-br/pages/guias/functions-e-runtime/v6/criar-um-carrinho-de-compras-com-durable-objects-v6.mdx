@@ -1,0 +1,458 @@
+---
+title: Crie um carrinho de compras com Durable Objects no Azion Console
+description: >-
+  Crie um carrinho de compras no Azion Console: uma Function mantém o carrinho
+  de cada usuário no armazenamento SQL do próprio Durable Object dele.
+meta_tags: 'durable objects, shopping cart, tutorial, azion console, sql storage, ctx.storage.sql, upsert, rpc, getByName, binding, variables, function, application, workload'
+namespace: docs_guides_build_a_shopping_cart_with_durable_objects_v6
+versions: [v6]
+counterpart:
+  v4: docs_guides_build_a_shopping_cart_with_durable_objects
+permalink: /documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/criar-um-carrinho-de-compras-com-durable-objects/v6/
+---
+
+import DocCardGroup from '@aziontech/webkit/doc-card-group'
+import DocCard from '@aziontech/webkit/doc-card'
+import DocSteps from '@aziontech/webkit/doc-steps'
+import DocStep from '@aziontech/webkit/doc-step'
+
+Neste tutorial, você vai criar um carrinho de compras que mantém o carrinho de cada usuário em um objeto próprio de [Durable Objects](/pt-br/documentacao/plataforma/durable-objects/). Você vai escrever o código de uma [Function](/pt-br/documentacao/plataforma/functions/v6/). No [Azion Console](https://console.azion.com/), você vai criar o binding da classe do carrinho e a Function e fazer o deploy da Function em uma [Application](/pt-br/documentacao/plataforma/applications/v6/). Depois, você vai chamar o carrinho com `curl`.
+
+Durable Objects é um recurso da plataforma que persiste dados entre as execuções de uma Function. Aqui, Durable Objects mantém os itens que cada usuário adiciona a um carrinho.
+
+O carrinho finalizado responde a três requisições, e cada requisição nomeia o usuário dela com `?user=<name>`:
+
+- `GET /cart` retorna os itens do carrinho e a quantidade total deles.
+- `POST /cart/items` adiciona um item ou soma a quantidade dele à do mesmo item que já está no carrinho.
+- `DELETE /cart/items/<sku>` remove um item.
+
+Este tutorial usa os termos binding, namespace, stub, instância e evento. Para as definições desses termos, consulte [Glossário](/pt-br/documentacao/plataforma/durable-objects/glossario/).
+
+---
+
+## Pré-requisitos
+
+- Uma conta Azion, com acesso ao [Azion Console](https://console.azion.com/).
+- Um editor de texto, para escrever o arquivo `cart.js`.
+- A ferramenta de linha de comando `curl`, para chamar o carrinho. Um comando imprime só o corpo da resposta. Para ver o código de status que um passo cita, adicione `--include` ao comando.
+
+---
+
+## 1. Escreva o handler do carrinho
+
+O handler da Function envia cada requisição ao carrinho do seu usuário. Ele lê primeiro o parâmetro de query `user` e, depois, responde de acordo com o método e o caminho da requisição:
+
+| Requisição | Resposta |
+| --- | --- |
+| Qualquer requisição sem o parâmetro `user` | O status `400` e o corpo `Add ?user=<name> to the URL.` |
+| `GET /cart` | Os itens do carrinho e o total deles, em JSON |
+| `POST /cart/items` com um item em JSON | O carrinho depois que o item é adicionado, em JSON |
+| `POST /cart/items` sem `sku`, `name` ou uma `quantity` acima de 0 | O status `400` e o corpo `Send sku, name, and a quantity above 0.` |
+| `DELETE /cart/items/<sku>` | O carrinho depois que o item é removido, em JSON |
+| Qualquer outro método ou caminho | O status `404` e o corpo `Not found` |
+
+`env.CARTS` é o namespace que o binding fornece, e `getByName(user)` retorna o stub do objeto com esse nome. Toda requisição para um mesmo nome de usuário chega ao mesmo objeto, então cada usuário tem um carrinho. Outro nome de usuário chega a outro objeto, com um carrinho próprio. Para mais informações, consulte [Enderece um Durable Object por nome ou ID](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/enderecar-um-durable-object-por-nome-ou-id/).
+
+O handler chama os métodos `list()`, `add()` e `remove()` da classe `Cart` no stub. Cada chamada é uma chamada de procedimento remoto (RPC): o método é executado no objeto, e `await` retorna o resultado dele. Para mais informações, consulte [Chame um Durable Object com RPC ou fetch](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/chamar-um-durable-object-com-rpc-ou-fetch/).
+
+Crie um arquivo chamado `cart.js` com o import do módulo `azion:durable_objects` e o handler:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const user = url.searchParams.get("user");
+    if (!user) {
+      return new Response("Add ?user=<name> to the URL.", { status: 400 });
+    }
+
+    const cart = env.CARTS.getByName(user);
+
+    if (url.pathname === "/cart" && request.method === "GET") {
+      return Response.json(await cart.list());
+    }
+
+    if (url.pathname === "/cart/items" && request.method === "POST") {
+      const item = await request.json();
+      if (!item.sku || !item.name || !(item.quantity > 0)) {
+        return new Response("Send sku, name, and a quantity above 0.", { status: 400 });
+      }
+      return Response.json(await cart.add(item.sku, item.name, item.quantity));
+    }
+
+    if (url.pathname.startsWith("/cart/items/") && request.method === "DELETE") {
+      const sku = url.pathname.slice("/cart/items/".length);
+      return Response.json(await cart.remove(sku));
+    }
+
+    return new Response("Not found", { status: 404 });
+  },
+};
+```
+
+`cart.js` exporta o handler da Function. O handler lê `env.CARTS`, então a Function precisa de um binding com essa chave para uma classe chamada `Cart`.
+
+---
+
+## 2. Escreva a classe do carrinho
+
+`Cart` é a classe do objeto, e um objeto contém o carrinho de um usuário. O objeto mantém os itens em uma tabela do seu [armazenamento SQL](/pt-br/documentacao/plataforma/durable-objects/armazenamento/#sql). Cada objeto tem as próprias tabelas, então os carrinhos de dois usuários nunca compartilham uma linha.
+
+Um evento é uma chamada a um objeto, como uma chamada RPC a um dos seus métodos. Após 60 segundos sem eventos, a Azion pode descartar a instância de um objeto. O próximo evento cria uma nova instância e executa o construtor de novo. Os campos em memória são perdidos, e os dados armazenados são mantidos.
+
+Por isso, a classe mantém os itens no seu armazenamento SQL e nenhum nos seus campos. O construtor cria a tabela `items` apenas quando a tabela não existe. Assim, uma nova instância encontra os itens que uma instância anterior armazenou. Para mais informações, consulte [Armazenamento](/pt-br/documentacao/plataforma/durable-objects/armazenamento/#dados-armazenados-e-a-instancia).
+
+Adicione a classe a `cart.js`, depois do handler:
+
+```javascript
+export class Cart extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS items (sku TEXT PRIMARY KEY, name TEXT, quantity INTEGER)",
+    );
+  }
+
+  list() {
+    const items = this.ctx.storage.sql
+      .exec("SELECT sku, name, quantity FROM items ORDER BY sku")
+      .toArray();
+    const total = items.reduce((sum, item) => sum + item.quantity, 0);
+    return { items, total };
+  }
+
+  add(sku, name, quantity) {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO items (sku, name, quantity) VALUES (?, ?, ?) " +
+        "ON CONFLICT(sku) DO UPDATE SET quantity = quantity + excluded.quantity",
+      sku,
+      name,
+      quantity,
+    );
+    return this.list();
+  }
+
+  remove(sku) {
+    this.ctx.storage.sql.exec("DELETE FROM items WHERE sku = ?", sku);
+    return this.list();
+  }
+}
+```
+
+Cada membro da classe tem uma única tarefa:
+
+- `constructor(ctx, env)` cria a tabela `items` quando a tabela não existe. Cada linha contém o `sku`, o `name` e a `quantity` de um item, e `sku` é a chave primária.
+- `list()` lê as linhas na ordem de `sku` e as retorna como `items`. Ele também retorna a soma das quantidades delas como `total`.
+- `add(sku, name, quantity)` insere uma linha para o item. Se esse `sku` já está no carrinho, a cláusula `ON CONFLICT(sku)` atualiza a linha em vez de inseri-la. Ela soma a nova quantidade, `excluded.quantity`, à quantidade armazenada. Em seguida, o método retorna o carrinho a partir de `list()`.
+- `remove(sku)` exclui a linha desse `sku` e retorna o carrinho a partir de `list()`.
+
+Cada placeholder `?` recebe um dos valores que seguem a query em `sql.exec()`, em ordem.
+
+`cart.js` está completo. Ele contém o import, o handler e a classe `Cart`.
+
+---
+
+## 3. Crie o binding
+
+O binding do carrinho é uma [variável de ambiente](/pt-br/documentacao/plataforma/functions/environment-variables/v6/) da conta com a chave `CARTS` e o valor `durable-object:Cart`. O valor nomeia a classe que a Function exporta, e o prefixo `durable-object:` diferencia maiúsculas de minúsculas.
+
+Para criar o binding no Azion Console:
+
+1. Acesse [Azion Console](https://console.azion.com/) e, no menu da conta, selecione **Variables**.
+2. Selecione **+ Variable**.
+3. Em **Variables**, digite `CARTS` como **Key**. O campo transforma letras minúsculas em maiúsculas enquanto você digita.
+4. Digite `durable-object:Cart` como **Value** e mantenha **Mark as secret** desmarcado.
+5. Em **Scope**, mantenha **Global** ativado.
+6. Selecione **Save**.
+7. Na caixa de diálogo **Create 1 variable for the entire account?**, selecione **Create**.
+
+Azion Console volta para **Variables** e mostra a mensagem **Variable created.** A lista mostra `CARTS` com o **Value** `durable-object:Cart`, o **Scope** _Global_ e o status **Ready**.
+
+A conta tem o binding. Uma Function que exporta uma classe chamada `Cart` lê o binding como `env.CARTS`.
+
+Uma variável com o escopo _Global_ cobre a conta inteira, então `CARTS` pode existir de uma execução anterior. Se Azion Console informar que a chave já está em uso, a conta já tem a variável. Vá para **Variables**, abra `CARTS` e confira se o valor dela é `durable-object:Cart`. Depois, passe para a criação da Function sem criar a variável de novo.
+
+---
+
+## 4. Crie a Function
+
+A Function contém o código de `cart.js`. Azion Console faz o build do código em uma versão da Function, e uma Application executa a versão **Ready** mais recente da Function.
+
+Para criar a Function no Azion Console:
+
+1. Acesse [Azion Console](https://console.azion.com/) > **Functions**.
+2. Selecione **+ Function**.
+3. Em **Where it runs**, selecione **Continue without an Application**.
+4. Em **Code**, troque o código do editor pelo conteúdo de `cart.js`.
+5. Selecione **Next**.
+6. Em **Settings**, mantenha _Application_ em **Runs on**.
+7. Em **General**, digite `cart` como **Name**.
+8. Selecione **Save and build**.
+
+Azion Console mostra a etapa **Build**, com a mensagem "Stay on this page. This can take a few minutes." Quando o build termina, Azion Console mostra **Function created**, com a mensagem "cart is ready. Select it in an Application or a Firewall function instance to use it."
+
+A versão de `cart` deve estar **Ready** antes da próxima etapa. Se a lista **Functions** mostrar a versão de `cart` como **Draft** depois do assistente, faça o build dela pela página da versão:
+
+1. Em **Functions**, selecione a versão de `cart`.
+2. Selecione **Save and build**.
+
+Azion Console mostra **Building version**. Quando o build termina, Azion Console abre a página da Function, onde o **Status** da versão é **Ready**.
+
+A Function `cart` tem uma versão pronta. Nada a executa até que uma Application a execute.
+
+---
+
+## 5. Faça o deploy do carrinho em uma Application
+
+No Azion Console, um assistente cria a Application, executa a Function nela e faz o deploy da Application em um novo [Workload](/pt-br/documentacao/plataforma/workloads/v6/). O Workload tem o domínio que recebe as requisições.
+
+O domínio do Workload vem do nome da Application e deve estar livre. Se Azion Console informar que o domínio está em uso, digite outro **Name**. O Workload e o domínio dele passam a usar esse nome no lugar de `cart-app`.
+
+Para fazer o deploy do carrinho no Azion Console:
+
+1. Acesse [Azion Console](https://console.azion.com/) > **Applications**.
+2. Selecione **+ Application**.
+3. Em **Where it runs**, selecione **Create a new Workload**.
+4. Em **General**, digite `cart-app` como **Name**.
+5. Em **Workload domain**, mantenha o **Domain** que Azion Console preenche a partir do nome: `cart-app`.
+6. Em **Deployment Settings**, mantenha a **Version policy** _Single_.
+7. Em **Rules**, ative **Function**.
+8. Em **WHEN**, mantenha _URI_, _Starts with_ e `/`.
+9. Em **THEN**, mantenha _Existing function_ e selecione _cart_ como **Function**.
+10. Selecione **Save and deploy**.
+
+Azion Console mostra a etapa **Build**, com a mensagem "Stay on this page. This can take a few minutes."
+
+Seis etapas se completam em sequência: a Application, a regra, o build, o **Deployment Settings**, a **First release** e o **Workload**.
+
+Quando todas as etapas terminam, Azion Console mostra **Application created**, com a mensagem de que o deploy de `cart-app` foi feito em `workload-cart-app`, em `cart-app.azion.run`. O assistente criou estas entidades:
+
+- A Application `cart-app`, com uma [Function Instance](/pt-br/documentacao/plataforma/applications/functions-instances/v6/) de `cart`. Uma regra da Application executa essa instância em toda requisição cuja URI começa com `/`.
+- O **Deployment Settings**, que define como as novas versões chegam ao Workload, e a **First release**, que faz o deploy da Application.
+- O Workload `workload-cart-app`, com o domínio `cart-app.azion.run`. O assistente não tem um campo para o nome do Workload.
+
+Registre o domínio que **Application created** mostra. A Application executa o carrinho em toda requisição para esse domínio.
+
+---
+
+## 6. Teste o carrinho
+
+O Workload responde no domínio dele, por HTTPS. O domínio pode levar alguns minutos para responder depois de **Save and deploy**. Se a primeira requisição não retornar o carrinho vazio, espere e envie-a de novo.
+
+Envie de novo apenas essa primeira requisição. Uma requisição `POST` que você envia de novo soma a quantidade dela outra vez. Assim, as respostas seguintes ficam diferentes das respostas desta página.
+
+`curl` imprime cada corpo JSON em uma linha, e esta página o formata em várias linhas com os mesmos valores. Para testar o carrinho, troque `<your-workload-domain>` em cada requisição pelo domínio que você registrou, como `cart-app.azion.run`:
+
+<DocSteps>
+  <DocStep title="Leia o carrinho de ana">
+
+  Envie uma requisição `GET` para `/cart` com o usuário `ana`:
+
+  ```bash
+  curl 'https://<your-workload-domain>/cart?user=ana'
+  ```
+
+  O objeto de `ana` não contém linhas, então o carrinho está vazio:
+
+  ```json
+  {
+    "items": [],
+    "total": 0
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Adicione duas unidades de T-shirt">
+
+  Envie uma requisição `POST` para `/cart/items` com o item no corpo:
+
+  ```bash
+  curl --request POST 'https://<your-workload-domain>/cart/items?user=ana' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "sku": "tshirt",
+    "name": "T-shirt",
+    "quantity": 2
+  }'
+  ```
+
+  A resposta traz o carrinho com a primeira linha dele:
+
+  ```json
+  {
+    "items": [
+      {
+        "sku": "tshirt",
+        "name": "T-shirt",
+        "quantity": 2
+      }
+    ],
+    "total": 2
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Adicione o item Mug">
+
+  Envie um segundo item:
+
+  ```bash
+  curl --request POST 'https://<your-workload-domain>/cart/items?user=ana' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "sku": "mug",
+    "name": "Mug",
+    "quantity": 1
+  }'
+  ```
+
+  As linhas vêm na ordem de `sku`, então `mug` vem antes de `tshirt`:
+
+  ```json
+  {
+    "items": [
+      {
+        "sku": "mug",
+        "name": "Mug",
+        "quantity": 1
+      },
+      {
+        "sku": "tshirt",
+        "name": "T-shirt",
+        "quantity": 2
+      }
+    ],
+    "total": 3
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Adicione mais uma unidade de T-shirt">
+
+  Envie o item `tshirt` de novo, com a quantidade 1:
+
+  ```bash
+  curl --request POST 'https://<your-workload-domain>/cart/items?user=ana' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "sku": "tshirt",
+    "name": "T-shirt",
+    "quantity": 1
+  }'
+  ```
+
+  A tabela já contém `tshirt`, então `add()` soma 1 à quantidade dele. A quantidade de `tshirt` é 3, e o total é 4:
+
+  ```json
+  {
+    "items": [
+      {
+        "sku": "mug",
+        "name": "Mug",
+        "quantity": 1
+      },
+      {
+        "sku": "tshirt",
+        "name": "T-shirt",
+        "quantity": 3
+      }
+    ],
+    "total": 4
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Leia o carrinho de bo">
+
+  Envie uma requisição `GET` para `/cart` com o usuário `bo`:
+
+  ```bash
+  curl 'https://<your-workload-domain>/cart?user=bo'
+  ```
+
+  O nome `bo` chega a outro objeto, com armazenamento próprio, então o carrinho de `bo` está vazio:
+
+  ```json
+  {
+    "items": [],
+    "total": 0
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Remova o item Mug">
+
+  Envie uma requisição `DELETE` para o caminho do item `mug`:
+
+  ```bash
+  curl --request DELETE 'https://<your-workload-domain>/cart/items/mug?user=ana'
+  ```
+
+  O carrinho de `ana` mantém apenas `tshirt`:
+
+  ```json
+  {
+    "items": [
+      {
+        "sku": "tshirt",
+        "name": "T-shirt",
+        "quantity": 3
+      }
+    ],
+    "total": 3
+  }
+  ```
+
+  </DocStep>
+  <DocStep title="Envie um item com a quantidade 0">
+
+  Envie um item cuja `quantity` é 0:
+
+  ```bash
+  curl --request POST 'https://<your-workload-domain>/cart/items?user=ana' \
+    --header 'Content-Type: application/json' \
+    --data '{
+    "sku": "pen",
+    "name": "Pen",
+    "quantity": 0
+  }'
+  ```
+
+  O handler responde com o status `400` e este corpo, e o carrinho não muda:
+
+  ```text
+  Send sku, name, and a quantity above 0.
+  ```
+
+  </DocStep>
+  <DocStep title="Envie uma requisição sem usuário">
+
+  Envie uma requisição `GET` para `/cart` sem o parâmetro `user`:
+
+  ```bash
+  curl 'https://<your-workload-domain>/cart'
+  ```
+
+  O handler responde com o status `400` e este corpo:
+
+  ```text
+  Add ?user=<name> to the URL.
+  ```
+
+  </DocStep>
+</DocSteps>
+
+O carrinho está em execução. As requisições de cada usuário chegam a um objeto, que mantém o carrinho desse usuário no armazenamento SQL dele.
+
+---
+
+## Próximos passos
+
+<DocCardGroup cols={2}>
+  <DocCard title="Armazenamento" href="/pt-br/documentacao/plataforma/durable-objects/armazenamento/" label="Consulte o que as APIs de chave-valor e SQL de um objeto aceitam, retornam e recusam." />
+  <DocCard title="Chame um Durable Object com RPC ou fetch" href="/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/chamar-um-durable-object-com-rpc-ou-fetch/" label="Chame os métodos de um objeto, como o handler chama add(), ou envie uma requisição ao objeto." />
+  <DocCard title="Durable Objects API" href="/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/" label="Consulte cada classe, método e opção que o seu código usa no Azion Runtime, com os métodos SQL." />
+  <DocCard title="Limites de Durable Objects" href="/pt-br/documentacao/plataforma/durable-objects/limites/" label="Consulte os limites de nomes, valores armazenados e instruções SQL." />
+</DocCardGroup>

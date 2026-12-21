@@ -1,0 +1,148 @@
+---
+title: Agende trabalho em um Durable Object com alarmes
+description: >-
+  Defina um alarme em um Durable Object, execute o trabalho no handler do
+  alarme sem requisição que o inicie e escreva um handler seguro para executar
+  de novo.
+meta_tags: 'durable objects, alarms, alarm handler, setAlarm, getAlarm, deleteAlarm, alarmInfo, alarm retries, scheduled work, azion runtime, functions'
+namespace: docs_guides_schedule_work_in_a_durable_object_with_alarms
+permalink: /documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/agendar-trabalho-em-um-durable-object-com-alarmes/
+---
+
+import DocCardGroup from '@aziontech/webkit/doc-card-group'
+import DocCard from '@aziontech/webkit/doc-card'
+
+Você agenda trabalho em um Durable Object com um alarme, a partir do código da classe dele. Um alarme é um horário que um objeto de [Durable Objects](/pt-br/documentacao/plataforma/durable-objects/) define com `ctx.storage.setAlarm()`. Quando o alarme vence, a Azion chama o método `alarm()` da classe, sem uma requisição que o inicie.
+
+O exemplo desta página é uma [Function](/pt-br/documentacao/plataforma/functions/). Ela armazena o corpo de cada requisição em um objeto. O objeto envia todos os corpos armazenados a um servidor upstream como um único lote, 10 segundos depois do primeiro corpo.
+
+---
+
+## Pré-requisitos
+
+- Uma Function que exporta a classe, com um binding para a classe: uma variável de ambiente da conta cujo valor é `durable-object:<ClassName>`. Para criar um, consulte [Vincule uma classe de Durable Object a uma Function](/pt-br/documentacao/guias/desenvolvimento-de-aplicacoes/functions-e-runtime/vincular-uma-classe-de-durable-object-a-uma-function/).
+
+O exemplo usa a classe `Batcher` e um binding com a chave `BATCHER` e o valor `durable-object:Batcher`. Ele envia cada lote para `https://example.com/upstream`. Substitua esses valores pelos seus.
+
+---
+
+## Adicione o handler do alarme
+
+O handler do alarme é o método `alarm(alarmInfo)` da classe de um Durable Object. A Azion chama esse método quando o alarme do objeto vence. Quando a classe não tem um método `alarm()`, `setAlarm()` ainda é bem-sucedido, e a Azion descarta o alarme como se o handler tivesse sido executado.
+
+Declare o método na classe que estende `DurableObject`. A Azion passa a ele um argumento, `alarmInfo`, com três propriedades:
+
+- `scheduledTime`: um horário, como um timestamp Unix em milissegundos. É um número, não um `Date`.
+- `retryCount`: o número de execuções que falharam até o momento.
+- `isRetry`: `true` quando `retryCount` é maior que 0.
+
+Em uma primeira execução, `alarmInfo` contém estes valores:
+
+```json
+{
+  "scheduledTime": 1797458663000,
+  "retryCount": 0,
+  "isRetry": false
+}
+```
+
+Em uma primeira execução, `scheduledTime` é o horário que o objeto passou para `setAlarm()`. Em uma nova tentativa, ele é o horário dessa nova tentativa, e não o horário que o código definiu. Para saber o horário original em uma nova tentativa, guarde esse horário no armazenamento quando você definir o alarme.
+
+---
+
+## Defina o alarme
+
+Um Durable Object define o próprio alarme com `ctx.storage.setAlarm(time)`, no método que recebe o trabalho a agendar. Cada objeto tem um alarme, e uma nova chamada `setAlarm()` substitui o horário anterior.
+
+Para definir o alarme apenas quando nenhum alarme está definido:
+
+1. Chame `ctx.storage.getAlarm()`. O método retorna o horário do alarme como um timestamp Unix em milissegundos, ou `null`.
+2. Se o resultado for `null`, chame `ctx.storage.setAlarm(time)`. Passe um `Date` ou um timestamp Unix em milissegundos como `time`.
+
+Depois disso, `getAlarm()` retorna o horário que o código definiu, e a Azion chama `alarm()` nesse horário. Por causa da verificação de `null`, a primeira chamada define o horário, e uma chamada posterior não o altera.
+
+Passe um horário válido. Quando o horário é `NaN`, um `Date` inválido, negativo ou infinito, `setAlarm()` lança este erro:
+
+```text
+TypeError: The alarm time must be a valid Date or a finite number of milliseconds since 1970-01-01, 0 or more
+```
+
+O alarme então continua como estava.
+
+---
+
+## Faça o trabalho no handler
+
+Dentro de `alarm()`, o código lê o trabalho que o Durable Object armazenou e faz esse trabalho. Uma chamada `fetch()` de saída funciona dentro do handler. Uma execução do handler pode durar até 15 minutos.
+
+Esta Function armazena o corpo de cada requisição em um objeto chamado `main`. O objeto define um alarme 10 segundos depois do primeiro corpo. O handler envia todos os corpos armazenados ao servidor upstream:
+
+```javascript
+import { DurableObject } from "azion:durable_objects";
+
+export default {
+  async fetch(request, env) {
+    return env.BATCHER.getByName("main").fetch(request);
+  },
+};
+
+export class Batcher extends DurableObject {
+  async fetch(request) {
+    const key = `${Date.now()}:${crypto.randomUUID()}`;
+    await this.ctx.storage.put(key, await request.text());
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + 10_000);
+    }
+    return Response.json({ queued: key });
+  }
+
+  async alarm(alarmInfo) {
+    if (alarmInfo.isRetry) {
+      console.log(`alarm retry ${alarmInfo.retryCount}`);
+    }
+    const batch = await this.ctx.storage.list();
+    const response = await fetch("https://example.com/upstream", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify([...batch.values()]),
+    });
+    if (!response.ok) {
+      throw new Error(`upstream answered ${response.status}`);
+    }
+    await this.ctx.storage.delete([...batch.keys()]);
+  }
+}
+```
+
+O servidor upstream recebe uma requisição `POST` de 9 a 10 segundos depois da primeira requisição. `Date.now()` avança em segundos inteiros, então o intervalo não é exatamente de 10 segundos. O corpo dela é um array JSON com todos os corpos armazenados. Em seguida, o handler exclui os corpos que enviou. Quando o servidor upstream responde com um status de erro, o handler lança um erro, então a Azion executa o alarme de novo.
+
+Durante `alarm()`, `getAlarm()` retorna `null`, a menos que o handler tenha definido um novo alarme. Assim, a próxima requisição que armazena um corpo define um novo alarme.
+
+---
+
+## Trate uma execução que falha
+
+Quando o método `alarm()` de um Durable Object lança um erro, a Azion executa o método de novo. As novas tentativas ocorrem depois de 2, 4, 8, 16, 32 e 64 segundos. Um alarme que falha é executado no máximo sete vezes: a primeira execução e seis novas tentativas. Nas novas tentativas, `alarmInfo.retryCount` vai de 1 a 6, e `alarmInfo.isRetry` é `true`.
+
+Depois da sétima execução que falha, a Azion descarta o alarme, e `getAlarm()` retorna `null`. Para manter o trabalho além das novas tentativas, capture dentro do handler os erros de que o seu código consegue se recuperar. Depois, defina um novo alarme se o trabalho precisar continuar.
+
+A Azion entrega um alarme pelo menos uma vez, então o handler pode ser executado duas vezes para um mesmo alarme. Escreva um handler que seja seguro executar de novo. Por exemplo, se uma execução falha depois que o servidor upstream aceitou o lote, a nova tentativa envia os mesmos corpos de novo.
+
+Para os limites de alarmes, consulte [Limites de Durable Objects](/pt-br/documentacao/plataforma/durable-objects/limites/#limites-de-alarmes).
+
+---
+
+## Remova o alarme
+
+`ctx.storage.deleteAlarm()` remove o alarme de um Durable Object, então a Azion não chama `alarm()` para esse alarme. Depois da chamada, `getAlarm()` retorna `null`.
+
+`ctx.storage.deleteAll()` também remove o alarme, junto com os dados armazenados do objeto. Para agendar o trabalho de novo, chame `ctx.storage.setAlarm(time)`.
+
+---
+
+## Próximos passos
+
+<DocCardGroup cols={2}>
+  <DocCard title="Durable Objects API" href="/pt-br/documentacao/devtools/runtime/api-reference/durable-objects/#alarmes" label="Todos os métodos de alarme de ctx.storage, o argumento alarmInfo e o que cada chamada retorna." />
+  <DocCard title="Solucione problemas de Durable Objects" href="/pt-br/documentacao/plataforma/durable-objects/solucao-de-problemas/" label="A causa e a correção de cada mensagem de erro que o seu código pode receber de um objeto." />
+</DocCardGroup>
