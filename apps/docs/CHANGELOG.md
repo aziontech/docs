@@ -1,5 +1,32 @@
 # Changelog
 
+## [2.14.0](https://github.com/aziontech/docs/compare/docs-v2.13.0...docs-v2.14.0) (2026-12-21)
+
+
+### Features
+
+* **durable-objects:** add the Durable Objects section in en and pt-br ([#2834](https://github.com/aziontech/docs/issues/2834)) ([829fcc7](https://github.com/aziontech/docs/commit/829fcc7441cb466354d3b5dc67e79471c7689f6b))
+* **object-storage:** add the API v6 pages of the Object Storage section ([#2830](https://github.com/aziontech/docs/issues/2830)) ([e1a4baa](https://github.com/aziontech/docs/commit/e1a4baaea72bf4956f0b8052d90976c7814cbc9c))
+
+
+### Bug Fixes
+
+* **certificate-manager:** document ecc_384 as the key default, rsa_3072, and the Console CSR ([#2832](https://github.com/aziontech/docs/issues/2832)) ([8a4dd91](https://github.com/aziontech/docs/commit/8a4dd91b53b7b2d4eb362a8f2721d1a6301b7233))
+* **cli:** list rsa_3072 and the ecc_384 CSR default for --key-algorithm ([#2833](https://github.com/aziontech/docs/issues/2833)) ([b166dbb](https://github.com/aziontech/docs/commit/b166dbbef8a7d97b5d0102eae24234686f172fd7))
+* **compliance:** state that the SOC 3 report is not public ([#2836](https://github.com/aziontech/docs/issues/2836)) ([c96bf2f](https://github.com/aziontech/docs/commit/c96bf2fa02e19a8ade216aa8dc65c93ed30e4287))
+* **console:** finish the Azion Console 2.28 updates on Real-Time Metrics, Connectors, and the v6 deploy steps ([#2828](https://github.com/aziontech/docs/issues/2828)) ([de24e1c](https://github.com/aziontech/docs/commit/de24e1c37cb38bc2d1b95d0f59557fe4b5622aa2))
+* **docs:** correct the account pages from tested IAM behavior and use workloadMetrics in the Grafana guide ([#2826](https://github.com/aziontech/docs/issues/2826)) ([a210def](https://github.com/aziontech/docs/commit/a210def2b21419d1eab86e74167d010ba6fadb21))
+* **object-storage:** state the billing class of each S3 operation and Azion API route in v4 and v6 ([#2838](https://github.com/aziontech/docs/issues/2838)) ([34e1364](https://github.com/aziontech/docs/commit/34e1364b1609158bc79fd2e1af8d965339f13483))
+* **pricing:** show Functions Compute Time per hour ([#2839](https://github.com/aziontech/docs/issues/2839)) ([7e3861a](https://github.com/aziontech/docs/commit/7e3861a91f63ae57570040e9eda8f16aaf782345))
+* **real-time-events:** name filter fields by their Console label and correct the Console behavior a live check contradicted ([#2837](https://github.com/aziontech/docs/issues/2837)) ([8a77f4e](https://github.com/aziontech/docs/commit/8a77f4e49d0c2f8c1d2934c3efb36160dd716d65))
+* **search:** keep the Algolia reindex from duplicating records when an upload is retried ([#2831](https://github.com/aziontech/docs/issues/2831)) ([f5ba657](https://github.com/aziontech/docs/commit/f5ba65727dd1a4d7ae44fae3bfa6fc144d5033cb))
+* **sql-database:** document how the SQL library reports errors and orders statements inside a Function ([#2835](https://github.com/aziontech/docs/issues/2835)) ([aee76c9](https://github.com/aziontech/docs/commit/aee76c98fecbe18bed7cd17b75094cb4231b06bb))
+
+
+### Documentation
+
+* **real-time-events:** add the Threat Activity terms and three Console symptoms to the reference pages ([#2829](https://github.com/aziontech/docs/issues/2829)) ([d392b9f](https://github.com/aziontech/docs/commit/d392b9fd5051cb742ca753e53c376b8b9c22f4cb))
+
 ## [2.13.0](https://github.com/aziontech/docs/compare/docs-v2.12.0...docs-v2.13.0) (2026-12-15)
 
 
