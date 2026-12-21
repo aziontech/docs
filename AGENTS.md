@@ -67,6 +67,7 @@ pnpm lint:navcheck       # navigation trees
 pnpm lint:links          # internal links, without a build
 pnpm lint:changelog      # release notes entries: anchors, order, tags, closing link
 pnpm lint:codeblocks     # code samples parse: JSON, JS/TS, curl bodies
+pnpm lint:pricing        # after a build: Pricing page tables match the pricing API
 pnpm format              # prettier
 ```
 
