@@ -36,10 +36,12 @@ pnpm build:local     # build + frontmatter validation (CI runs this too)
 pnpm lint:slugcheck  # permalink rules
 pnpm lint:changelog  # release notes entries (see below)
 pnpm lint:codeblocks # code samples parse (see below)
+pnpm lint:pricing    # after build:local: Pricing tables match the pricing API (CI runs this too)
 ```
 
 - Changed a permalink or moved a page? **Add the redirect in this PR**, in the highest-numbered file of `apps/docs/redirects/{en,pt-br}/`, and list it on the redirect row of the PR checklist.
 - Can't update `pt-br` yourself? Create the follow-up `i18n` issue and link it in the PR checklist.
+- The pricing check failed on a PR that never touched pricing? The pricing catalog changed. Each annotation names the `pricing.mdx` line and what the API now says, such as the unit to write in a table title. Fix it in English and in both `pt-br` currency tabs, in a separate `fix(pricing)` PR.
 
 ### Changelog entries
 
